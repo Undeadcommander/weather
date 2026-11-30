@@ -58,15 +58,36 @@ export function createChart(plot, tooltip, onSelect, onHover) {
   let selected = -1;
   let geometry;
 
+  // Resolved CSS colors, cleared when the theme changes so hovering doesn't re-read styles each redraw.
+  const colorCache = new Map();
+  let rootStyles = null;
+  function colorFor(name) {
+    let value = colorCache.get(name);
+    if (value === undefined) {
+      rootStyles ??= getComputedStyle(document.documentElement);
+      value = rootStyles.getPropertyValue(name).trim();
+      if (value) colorCache.set(name, value);
+    }
+    return value;
+  }
+
+  // Scale and tick labels depend only on the model (and tick count), not on hover or selection.
+  let derived = null;
+  function derive() {
+    if (derived?.model !== model) {
+      const usable = model.series.flatMap(({ values }) => values.filter(Number.isFinite));
+      derived = { model, scale: usable.length ? chartScale(model.metric, usable) : null, ticks: new Map() };
+    }
+    return derived;
+  }
+
   function redraw() {
     if (!model || plot.hidden) return;
     const { times, series, metric, timezone } = model;
-    const styles = getComputedStyle(document.documentElement);
-    const colorFor = name => styles.getPropertyValue(name).trim();
     const width = plot.clientWidth;
     const height = plot.clientHeight;
-    const usable = series.flatMap(({ values }) => values.filter(Number.isFinite));
-    if (!width || !height || !usable.length || !context) return;
+    const { scale, ticks } = derive();
+    if (!width || !height || !scale || !context) return;
 
     const dpr = Math.min(devicePixelRatio || 1, 2);
     const pixelsWide = Math.round(width * dpr);
@@ -78,7 +99,7 @@ export function createChart(plot, tooltip, onSelect, onHover) {
     context.font = '500 12px "DM Sans", system-ui, sans-serif';
     context.textBaseline = "middle";
 
-    const { min, max, step } = chartScale(metric, usable);
+    const { min, max, step } = scale;
     const left = 42;
     const right = width - 16;
     const top = 15;
@@ -87,6 +108,7 @@ export function createChart(plot, tooltip, onSelect, onHover) {
     const y = (value) => bottom - (bottom - top) * (value - min) / (max - min);
     geometry = { x, width, left, right };
 
+    const suffix = { temp: "°", rain: "%", wind: "" }[metric];
     for (let value = min; value <= max; value += step) {
       const py = y(value);
       context.strokeStyle = colorFor("--line");
@@ -97,14 +119,19 @@ export function createChart(plot, tooltip, onSelect, onHover) {
       context.stroke();
       context.fillStyle = colorFor("--muted");
       context.textAlign = "right";
-      const suffix = { temp: "°", rain: "%", wind: "" }[metric];
       context.fillText(`${value}${suffix}`, left - 8, py);
     }
 
     const n = Math.min(times.length, Math.max(2, Math.floor((right - left) / 80) + 1));
-    for (let i = 0; i < n; i++) {
-      const index = n === 1 ? 0 : Math.round(i * (times.length - 1) / (n - 1));
-      const label = hourLabel(times[index], timezone);
+    let labels = ticks.get(n);
+    if (!labels) {
+      labels = Array.from({ length: n }, (_, i) => {
+        const index = n === 1 ? 0 : Math.round(i * (times.length - 1) / (n - 1));
+        return { index, label: hourLabel(times[index], timezone) };
+      });
+      ticks.set(n, labels);
+    }
+    for (const { index, label } of labels) {
       const halfLabel = context.measureText(label).width / 2;
       context.textAlign = "center";
       context.fillText(label, Math.min(width - halfLabel, Math.max(halfLabel, x(index))), bottom + 16);
@@ -191,10 +218,20 @@ export function createChart(plot, tooltip, onSelect, onHover) {
     return Math.round(Math.min(1, Math.max(0, fraction)) * (model.times.length - 1));
   }
 
+  // Pointer moves are coalesced to one hover update per frame.
+  let hoverFrame = 0;
+  let pendingX = 0;
+  function cancelPendingHover() {
+    if (hoverFrame) cancelAnimationFrame(hoverFrame);
+    hoverFrame = 0;
+  }
+
   function hideTooltip() {
+    cancelPendingHover();
+    const wasHovered = hovered !== null;
     hovered = null;
     tooltip.hidden = true;
-    redraw();
+    if (wasHovered) redraw();
     onHover(null);
   }
 
@@ -222,6 +259,7 @@ export function createChart(plot, tooltip, onSelect, onHover) {
     touchId = event.pointerId;
     touchStartX = event.clientX;
     scrubbed = false;
+    cancelPendingHover();
     hoverAt(event.clientX);
   });
   canvas.addEventListener("pointermove", (event) => {
@@ -229,7 +267,13 @@ export function createChart(plot, tooltip, onSelect, onHover) {
       if (event.pointerId !== touchId) return;
       if (Math.abs(event.clientX - touchStartX) > 10) scrubbed = true;
     }
-    hoverAt(event.clientX);
+    pendingX = event.clientX;
+    if (!hoverFrame) {
+      hoverFrame = requestAnimationFrame(() => {
+        hoverFrame = 0;
+        if (!plot.hidden) hoverAt(pendingX);
+      });
+    }
   });
   canvas.addEventListener("pointerup", (event) => {
     if (event.pointerId !== touchId) return;
@@ -267,13 +311,17 @@ export function createChart(plot, tooltip, onSelect, onHover) {
     const next = { ArrowLeft: Math.max(0, selected - 1), ArrowRight: Math.min(last, selected + 1), Home: 0, End: last }[key];
     if (next === undefined) return;
     event.preventDefault();
+    cancelPendingHover();
     hovered = null;
     onSelect(model.times[next], true);
     showTooltip(next);
   });
   plot.addEventListener("blur", hideTooltip);
 
-  document.addEventListener("themechange", redraw);
+  document.addEventListener("themechange", () => {
+    colorCache.clear();
+    redraw();
+  });
   new ResizeObserver(redraw).observe(plot);
   document.fonts?.ready.then(redraw);
   return {
@@ -281,19 +329,14 @@ export function createChart(plot, tooltip, onSelect, onHover) {
       if (model !== next) {
         // Keep an open tooltip on the same hour when new forecasts arrive, e.g. mid keyboard navigation.
         const shown = tooltip.hidden ? null : model?.times[hovered ?? selected];
-        hovered = null;
         model = next;
         selected = next.times.indexOf(time);
+        const index = shown == null || next.isOutlook ? -1 : next.times.indexOf(shown);
+        const keep = index >= 0 && next.series.length > 0;
+        hovered = keep && index !== selected ? index : null;
         redraw();
         tooltip.hidden = true;
-        const index = shown == null || next.isOutlook ? -1 : next.times.indexOf(shown);
-        if (index >= 0 && next.series.length) {
-          if (index !== selected) {
-            hovered = index;
-            redraw();
-          }
-          showTooltip(index);
-        }
+        if (keep) showTooltip(index);
         return;
       }
       selected = next.times.indexOf(time);

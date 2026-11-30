@@ -1,7 +1,10 @@
 import { readJson, reading, validRows } from "./forecast.js";
+import { anySignal, createRequestCache } from "./request-cache.js";
 import { HOUR } from "./weather.js";
 
 export const OPEN_METEO_ORIGIN = "https://api.open-meteo.com";
+const forecasts = createRequestCache({ capacity: 64 });
+const FORECAST_TTL = 5 * 60_000;
 
 function rateLimitDelay(retryAfter) {
   if (!retryAfter) return 750 + Math.random() * 500;
@@ -51,7 +54,7 @@ export function normalizeOpenMeteo(data) {
   });
 }
 
-export async function fetchOpenMeteo({ latitude, longitude }, signal, source = { id: "open-meteo" }) {
+export async function fetchOpenMeteo({ latitude, longitude }, signal, source = { id: "open-meteo" }, { fresh = false } = {}) {
   const url = new URL("/v1/forecast", OPEN_METEO_ORIGIN);
   url.search = new URLSearchParams({
     latitude, longitude, timezone: "GMT", timeformat: "unixtime", forecast_days: "16", past_days: "1",
@@ -59,36 +62,44 @@ export async function fetchOpenMeteo({ latitude, longitude }, signal, source = {
     temperature_unit: "celsius", wind_speed_unit: "kmh",
     hourly: "temperature_2m,precipitation_probability,snowfall,wind_speed_10m,relative_humidity_2m,weather_code,is_day",
   });
-  function request() {
-    const timeout = AbortSignal.timeout(4500);
-    return fetch(url, {
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      credentials: "omit",
-      referrerPolicy: "no-referrer",
-      redirect: "manual",
-    });
-  }
-  let response = await request();
-  if (response.status === 429) {
-    const delay = rateLimitDelay(response.headers.get("Retry-After"));
-    if (delay <= 2000) {
-      await response.body?.cancel();
-      await new Promise(resolve => setTimeout(resolve, delay));
-      signal?.throwIfAborted();
-      response = await request();
+  return forecasts(`${source.id}|${url.href}`, async (shared) => {
+    function request() {
+      const timeout = AbortSignal.timeout(4500);
+      return fetch(url, {
+        signal: anySignal([shared, timeout]),
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        redirect: "manual",
+      });
     }
-  }
-  if (response.status === 400 && source.model && await outsideDomain(response)) {
-    // Regional models answer with an error for places beyond their domain.
-    return { source: source.id, status: "unsupported", rows: [], retrievedAt: Date.now(), stale: false };
-  }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error("Open-Meteo forecast unavailable");
-  }
-  const data = await readJson(response);
-  const retrievedAt = Date.now();
-  const rows = validRows(normalizeOpenMeteo(data), retrievedAt);
-  if (!rows.length) throw new Error("Open-Meteo forecast contains no usable hours");
-  return { source: source.id, status: "ok", rows, retrievedAt, stale: false };
+    let response = await request();
+    if (response.status === 429) {
+      const delay = rateLimitDelay(response.headers.get("Retry-After"));
+      if (delay <= 2000) {
+        await response.body?.cancel();
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        shared.throwIfAborted();
+        response = await request();
+      }
+    }
+    if (response.status === 400 && source.model && await outsideDomain(response)) {
+      // Regional models answer with an error for places beyond their domain.
+      return {
+        value: { source: source.id, status: "unsupported", rows: [], retrievedAt: Date.now(), stale: false },
+        expiresAt: Date.now() + FORECAST_TTL,
+      };
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("Open-Meteo forecast unavailable");
+    }
+    const data = await readJson(response);
+    const retrievedAt = Date.now();
+    const rows = validRows(normalizeOpenMeteo(data), retrievedAt);
+    if (!rows.length) throw new Error("Open-Meteo forecast contains no usable hours");
+    return {
+      value: { source: source.id, status: "ok", rows, retrievedAt, stale: false },
+      expiresAt: Date.now() + FORECAST_TTL,
+    };
+  }, { signal, fresh });
 }

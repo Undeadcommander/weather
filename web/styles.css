@@ -598,6 +598,7 @@ ul { list-style: none; padding: 0; }
   background: var(--accent-dark);
   opacity: .7;
   cursor: grab;
+  will-change: transform;
   transition: opacity .15s ease;
 }
 .source-scroll-thumb:hover, .source-scroll-thumb:active { opacity: 1; }

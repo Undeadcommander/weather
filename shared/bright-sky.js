@@ -1,7 +1,10 @@
 import { readJson, reading, validRows } from "./forecast.js";
+import { anySignal, createRequestCache } from "./request-cache.js";
 import { HOUR } from "./weather.js";
 
 export const BRIGHT_SKY_ORIGIN = "https://api.brightsky.dev";
+const forecasts = createRequestCache({ capacity: 64 });
+const FORECAST_TTL = 5 * 60_000;
 
 function skyCondition(icon) {
   if (typeof icon !== "string") return null;
@@ -42,7 +45,7 @@ export function normalizeBrightSky(data) {
   }));
 }
 
-export async function fetchBrightSky({ latitude, longitude }, signal, source = { id: "mosmix" }) {
+export async function fetchBrightSky({ latitude, longitude }, signal, source = { id: "mosmix" }, { fresh = false } = {}) {
   const day = Math.floor(Date.now() / (24 * HOUR)) * 24 * HOUR;
   const url = new URL("/weather", BRIGHT_SKY_ORIGIN);
   url.search = new URLSearchParams({
@@ -51,24 +54,32 @@ export async function fetchBrightSky({ latitude, longitude }, signal, source = {
     last_date: new Date(day + 16 * 24 * HOUR).toISOString().slice(0, 10),
     units: "dwd",
   });
-  const timeout = AbortSignal.timeout(4500);
-  const response = await fetch(url, {
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    credentials: "omit",
-    referrerPolicy: "no-referrer",
-    redirect: "manual",
-  });
-  if (response.status === 404) {
-    await response.body?.cancel();
-    return { source: source.id, status: "unsupported", rows: [], retrievedAt: Date.now(), stale: false };
-  }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error("Bright Sky forecast unavailable");
-  }
-  const data = await readJson(response);
-  const retrievedAt = Date.now();
-  const rows = validRows(normalizeBrightSky(data), retrievedAt);
-  if (!rows.length) throw new Error("Bright Sky forecast contains no usable hours");
-  return { source: source.id, status: "ok", rows, retrievedAt, stale: false };
+  return forecasts(`${source.id}|${url.href}`, async (shared) => {
+    const timeout = AbortSignal.timeout(4500);
+    const response = await fetch(url, {
+      signal: anySignal([shared, timeout]),
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "manual",
+    });
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return {
+        value: { source: source.id, status: "unsupported", rows: [], retrievedAt: Date.now(), stale: false },
+        expiresAt: Date.now() + FORECAST_TTL,
+      };
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("Bright Sky forecast unavailable");
+    }
+    const data = await readJson(response);
+    const retrievedAt = Date.now();
+    const rows = validRows(normalizeBrightSky(data), retrievedAt);
+    if (!rows.length) throw new Error("Bright Sky forecast contains no usable hours");
+    return {
+      value: { source: source.id, status: "ok", rows, retrievedAt, stale: false },
+      expiresAt: Date.now() + FORECAST_TTL,
+    };
+  }, { signal, fresh });
 }

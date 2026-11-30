@@ -666,6 +666,26 @@ test("automatically retries an unavailable source until it recovers", async ({ p
   expect(metRequests).toBe(2);
 });
 
+test("loads a failed source again when it is switched back on after its retry was skipped", async ({ page }) => {
+  await page.clock.install({ time: START + 15_000 });
+  let metRequests = 0;
+  await mockDashboard(page, { forecast: async (route, source) => {
+    if (source !== "met-norway" || ++metRequests > 1) return false;
+    await route.fulfill({ status: 503, json: {} });
+    return true;
+  } });
+  const status = page.locator('[data-source="met-norway"] .source-status');
+  const toggle = page.getByRole("switch", { name: "Compare MET Norway" });
+  await expect(status).toHaveText("Temporarily unavailable");
+  await toggle.uncheck();
+  // The retry comes due while the source is off, so it is skipped.
+  await page.clock.fastForward(10_000);
+  expect(metRequests).toBe(1);
+  await toggle.check();
+  await expect(status).toHaveText("Forecast available");
+  expect(metRequests).toBe(2);
+});
+
 test("stops retrying an unavailable source after three attempts", async ({ page }) => {
   await page.clock.install({ time: START + 15_000 });
   let metRequests = 0;

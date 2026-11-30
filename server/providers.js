@@ -3,6 +3,8 @@ import { bounded, readJson, reading, validRows } from "../shared/forecast.js";
 
 const NWS_ORIGIN = "https://api.weather.gov";
 const NWS_HOURLY_PATH = /^\/gridpoints\/[A-Z]{3}\/\d{1,3},\d{1,3}\/forecast\/hourly$/;
+const NWS_ENDPOINT_TTL = 24 * HOUR;
+const NWS_ENDPOINT_LIMIT = 500;
 const DEFAULT_CONTACT = "https://skylens-forecast-compare.minormural2.chatgpt.site/";
 
 export class ProviderError extends Error {
@@ -112,7 +114,7 @@ export function normalizeNws(data) {
   });
 }
 
-export async function getForecast(source, { latitude, longitude }, { fetcher, now, contact }) {
+export async function getForecast(source, { latitude, longitude }, { fetcher, now, contact, hourlyUrls }) {
   const request = upstream(fetcher, AbortSignal.timeout(source === "nws" ? 6500 : 4500), contact);
   let result;
   let rawRows;
@@ -122,16 +124,38 @@ export async function getForecast(source, { latitude, longitude }, { fetcher, no
     result = await request(url);
     rawRows = normalizeMetNorway(result.data);
   } else {
-    const point = await request(new URL(`/points/${latitude},${longitude}`, NWS_ORIGIN), true);
-    if (!point) {
-      return { status: "unsupported", rows: [], expiresAt: now + 24 * HOUR };
+    const key = `${latitude},${longitude}`;
+    const cached = hourlyUrls?.get(key);
+    if (cached && cached.expiresAt > now) {
+      try {
+        result = await request(new URL(cached.url));
+      } catch (error) {
+        if (error instanceof ProviderError && (error.status === 404 || error.status === 410)) {
+          hourlyUrls.delete(key);
+        } else {
+          throw error;
+        }
+      }
+    } else if (cached) {
+      hourlyUrls.delete(key);
     }
-    const hourly = new URL(point.data?.properties?.forecastHourly);
-    if (hourly.origin !== NWS_ORIGIN || hourly.username || hourly.password || hourly.search ||
-        hourly.hash || !NWS_HOURLY_PATH.test(hourly.pathname)) {
-      throw new ProviderError("Unknown hourly forecast endpoint");
+    if (!result) {
+      const point = await request(new URL(`/points/${latitude},${longitude}`, NWS_ORIGIN), true);
+      if (!point) {
+        return { status: "unsupported", rows: [], expiresAt: now + 24 * HOUR };
+      }
+      const hourly = new URL(point.data?.properties?.forecastHourly);
+      if (hourly.origin !== NWS_ORIGIN || hourly.username || hourly.password || hourly.search ||
+          hourly.hash || !NWS_HOURLY_PATH.test(hourly.pathname)) {
+        throw new ProviderError("Unknown hourly forecast endpoint");
+      }
+      if (hourlyUrls) {
+        hourlyUrls.delete(key);
+        hourlyUrls.set(key, { url: hourly.href, expiresAt: now + NWS_ENDPOINT_TTL });
+        if (hourlyUrls.size > NWS_ENDPOINT_LIMIT) hourlyUrls.delete(hourlyUrls.keys().next().value);
+      }
+      result = await request(hourly);
     }
-    result = await request(hourly);
     rawRows = normalizeNws(result.data);
   }
   const rows = validRows(rawRows, now);
@@ -157,6 +181,9 @@ const states = new Map(Object.entries({
   WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming",
 }));
 
+// Longest first, so "West Virginia" wins over "Virginia".
+const stateSuffixes = [...states.keys(), ...states.values()].sort((left, right) => right.length - left.length);
+
 // Representative cities searched when the whole query is a state: [largest or best-known city, capital].
 const stateCities = {
   Alabama: ["Birmingham", "Montgomery"], Alaska: ["Anchorage", "Juneau"], Arizona: ["Phoenix"],
@@ -180,6 +207,12 @@ const stateCities = {
 
 // State names that are also countries, so a region like "Tbilisi, Georgia" still finds the country.
 const countryNames = new Set(["georgia"]);
+// US state codes that are also ISO 3166 country codes ("Berlin, DE", "Toronto, CA", "Mumbai, IN").
+const sharedCodes = new Set(["AL", "AR", "AZ", "CA", "CO", "DE", "GA", "ID", "IL", "IN", "KY", "LA", "MA", "MD", "ME", "MN", "MO", "MS", "MT", "NC", "NE", "PA", "SC", "SD", "TN", "VA"]);
+// Whether a region that names a US state may also name a country.
+function alsoCountry(region) {
+  return countryNames.has(region.toLowerCase()) || sharedCodes.has(region.toUpperCase());
+}
 
 function stateNamed(label) {
   const lower = label.toLowerCase();
@@ -193,7 +226,7 @@ function isState(item, state) {
 function matchesRegion(item, region, state) {
   if (!region) return true;
   if (state && isState(item, state)) return true;
-  if (state && !countryNames.has(region.toLowerCase())) return false;
+  if (state && !alsoCountry(region)) return false;
   const target = region.toLowerCase();
   const admin1 = cleanLabel(item?.admin1).toLowerCase();
   const country = cleanLabel(item?.country).toLowerCase();
@@ -225,9 +258,8 @@ function toLocation(item) {
   };
 }
 
-async function geocode(request, city, region, state) {
+async function searchPlaces(request, city, region, usOnly) {
   const url = new URL("https://geocoding-api.open-meteo.com/v1/search");
-  const usOnly = state && !countryNames.has(region.toLowerCase());
   url.search = new URLSearchParams({ name: city, count: region ? "100" : "8", language: "en", format: "json",
     ...(usOnly && { countryCode: "US" }) });
   const { data } = await request(url);
@@ -235,14 +267,34 @@ async function geocode(request, city, region, state) {
       (data.results !== undefined && !Array.isArray(data.results))) {
     throw new ProviderError("Invalid geocoding response");
   }
+  return data.results ?? [];
+}
+
+function toLocations(items, keep) {
   const locations = [];
-  for (const item of data.results ?? []) {
-    if (!matchesRegion(item, region, state) || !isPopulatedPlace(item)) continue;
+  for (const item of items) {
+    if (!keep(item) || !isPopulatedPlace(item)) continue;
     const location = toLocation(item);
     if (location) locations.push(location);
     if (locations.length === 8) break;
   }
   return locations;
+}
+
+async function geocode(request, city, region, state) {
+  if (state && sharedCodes.has(region.toUpperCase())) {
+    // "Springfield, IN" means Indiana when Indiana has one, otherwise the country ("Mumbai, IN").
+    // Search the US separately so a state match can't fall outside the global result cap.
+    const [us, world] = await Promise.all([
+      searchPlaces(request, city, region, true),
+      searchPlaces(request, city, region, false),
+    ]);
+    const inState = toLocations(us, item => isState(item, state));
+    return inState.length ? inState : toLocations(world, item => matchesRegion(item, region));
+  }
+  const usOnly = state && !alsoCountry(region);
+  const items = await searchPlaces(request, city, region, usOnly);
+  return toLocations(items, item => matchesRegion(item, region, state));
 }
 
 function addUnique(target, locations) {
@@ -278,8 +330,7 @@ export async function findLocations(query, { fetcher, contact }) {
   let split = false;
   if (parts.length === 1) {
     const lower = parts[0].toLowerCase();
-    const suffix = [...states.keys(), ...states.values()].sort((left, right) => right.length - left.length)
-      .find(label => lower.endsWith(" " + label.toLowerCase()));
+    const suffix = stateSuffixes.find(label => lower.endsWith(" " + label.toLowerCase()));
     if (suffix) {
       parts.splice(0, 1, parts[0].slice(0, -suffix.length).trim(), suffix);
       split = true;

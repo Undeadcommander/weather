@@ -10,40 +10,60 @@ export const METRICS = {
 };
 
 const formatters = new Map();
-function format(time, timezone, options) {
-  const key = JSON.stringify([timezone, options]);
-  if (!formatters.has(key)) {
-    formatters.set(key, new Intl.DateTimeFormat("en-US", { timeZone: timezone, ...options }));
+function format(time, timezone, shape, options) {
+  const key = `${shape}|${timezone}`;
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", { timeZone: timezone, ...options });
+    formatters.set(key, formatter);
     if (formatters.size > 80) formatters.delete(formatters.keys().next().value);
   }
-  return formatters.get(key).format(time);
+  return formatter.format(time);
 }
 
-export function dateKey(time, timezone) {
-  const key = format(time, timezone, { year: "numeric", month: "2-digit", day: "2-digit" });
+function computeDateKey(time, timezone) {
+  const key = format(time, timezone, "day", { year: "numeric", month: "2-digit", day: "2-digit" });
   const [month, day, year] = key.split("/");
   return `${year}-${month}-${day}`;
+}
+
+// render() asks for the date of every forecast hour of every source; Intl formatting dominates that loop.
+const dayKeys = new Map();
+export function dateKey(time, timezone) {
+  let zone = dayKeys.get(timezone);
+  if (!zone) {
+    zone = new Map();
+    dayKeys.set(timezone, zone);
+    if (dayKeys.size > 8) dayKeys.delete(dayKeys.keys().next().value);
+  }
+  let key = zone.get(time);
+  if (key === undefined) {
+    if (zone.size >= 4096) zone.clear();
+    key = computeDateKey(time, timezone);
+    zone.set(time, key);
+  }
+  return key;
 }
 
 export function dateChoices(now, timezone, end) {
   const base = Date.parse(`${dateKey(now, timezone)}T00:00:00Z`);
   const last = Date.parse(`${dateKey(end, timezone)}T00:00:00Z`);
-  return Array.from({ length: 1 + (last - base) / (24 * HOUR) }, (_, offset) => {
+  return Array.from({ length: Math.max(1, 1 + (last - base) / (24 * HOUR)) }, (_, offset) => {
     const time = base + offset * 24 * HOUR;
     return {
       key: new Date(time).toISOString().slice(0, 10),
-      label: ["Today", "Tomorrow"][offset] ?? format(time, "UTC", { weekday: "short", month: "short", day: "numeric" }),
+      label: ["Today", "Tomorrow"][offset] ?? format(time, "UTC", "weekday", { weekday: "short", month: "short", day: "numeric" }),
     };
   });
 }
 
 export function hourLabel(time, timezone, withZone = false) {
   const zone = withZone ? { timeZoneName: "short" } : {};
-  return format(time, timezone, { hour: "numeric", minute: "2-digit", ...zone }).replace(":00 ", " ");
+  return format(time, timezone, withZone ? "hour-zone" : "hour", { hour: "numeric", minute: "2-digit", ...zone }).replace(":00 ", " ");
 }
 
 export function detailLabel(time, timezone) {
-  return `${format(time, timezone, { weekday: "short", month: "short", day: "numeric" })} · ${hourLabel(time, timezone, true)}`;
+  return `${format(time, timezone, "weekday", { weekday: "short", month: "short", day: "numeric" })} · ${hourLabel(time, timezone, true)}`;
 }
 
 export function locationLabel({ name, region, country }) {

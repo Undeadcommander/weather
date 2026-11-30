@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_LOCATION, HOUR } from "../shared/weather.js";
 import {
-  averageReading, compareSources, conditionInfo, currentSummary, dateChoices, dateKey, detailLabel,
-  displayNumber, formatGap, formatValue, gapAtHour, hourLabel, locationLabel,
+  atHour, averageReading, compareSources, conditionInfo, currentSummary, dateChoices, dateKey,
+  detailLabel, displayNumber, formatGap, formatValue, gapAtHour, hourLabel, locationLabel,
   normalizePreferences, timesForDay,
 } from "../web/model.js";
 
@@ -97,4 +97,19 @@ test("current summary uses medians and identifies mixed conditions and night ico
   assert.equal(conditionInfo(rows[0]).icon, "moon");
   assert.equal(currentSummary([...rows, { ...rows[0], temp: 100 }]).temp, 11);
   assert.equal(currentSummary([null, undefined]), null);
+});
+
+test("calendar choices still offer today just after midnight in half-hour offset zones", () => {
+  // 00:15 on Dec 2 in Kolkata (UTC+5:30); the UTC-aligned current hour is still 23:30 on Dec 1 there.
+  const now = Date.parse("2026-12-01T18:45:00Z");
+  assert.deepEqual(dateChoices(now, "Asia/Kolkata", atHour(now)), [{ key: "2026-12-02", label: "Today" }]);
+  assert.equal(dateKey(atHour(now), "Asia/Kolkata"), "2026-12-01");
+});
+
+test("dateKey stays consistent across repeated calls and time zones for the same instant", () => {
+  const instant = Date.parse("2027-01-01T04:20:00Z");
+  assert.equal(dateKey(instant, "America/Los_Angeles"), "2026-12-31");
+  assert.equal(dateKey(instant, "Asia/Tokyo"), "2027-01-01");
+  assert.equal(dateKey(instant, "America/Los_Angeles"), "2026-12-31");
+  assert.equal(dateKey(instant, "Asia/Tokyo"), "2027-01-01");
 });

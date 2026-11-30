@@ -94,6 +94,7 @@ const sourceRank = ({ id }) => {
   return rank < 0 ? sourcePriority.length : rank;
 };
 const listedSources = [...SOURCES].sort((a, b) => sourceRank(a) - sourceRank(b));
+const cards = [];
 for (const source of listedSources) {
   const card = text("li", "", "source-card");
   card.dataset.source = source.id;
@@ -117,7 +118,7 @@ for (const source of listedSources) {
   toggle.append(switchInput, text("span", "", "track"));
   actions.append(favorite, toggle);
   card.append(mark, group, actions);
-  $("source-list").append(card);
+  cards.push(card);
   sourceCards.set(source.id, { card, status, favorite, switchInput });
 
   switchInput.addEventListener("change", () => {
@@ -133,39 +134,53 @@ for (const source of listedSources) {
       ? preferences.favorites.filter((id) => id !== source.id)
       : [...preferences.favorites, source.id];
     persist();
-    loadForecasts();
+    // Favorites only change which sources compare while the favorites filter is on.
+    if (preferences.favoritesOnly) loadForecasts();
+    else paintFavorite(source.id);
     announce(wasFavorite ? `${source.name} removed from favorites.` : `${source.name} added to favorites.`);
   });
 }
+$("source-list").append(...cards);
 
 function updateScrollIndicator() {
   const list = $("source-list");
   const wrap = list.parentElement;
-  const hasOverflow = list.scrollHeight > list.clientHeight + 1;
-  const atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
+  const track = $("source-scroll-track");
+  const thumb = $("source-scroll-thumb");
+  const { scrollHeight, clientHeight, scrollTop } = list;
+
+  const hasOverflow = scrollHeight > clientHeight + 1;
+  const atBottom = scrollTop + clientHeight >= scrollHeight - 1;
   const showOverflow = hasOverflow && !atBottom;
   list.classList.toggle("has-overflow", showOverflow);
   if (wrap) wrap.classList.toggle("has-overflow", showOverflow);
 
-  const track = $("source-scroll-track");
-  const thumb = $("source-scroll-thumb");
   if (track && thumb) {
     track.style.opacity = hasOverflow ? "1" : "0";
     track.style.pointerEvents = hasOverflow ? "auto" : "none";
     if (hasOverflow) {
-      const height = Math.max(12, (list.clientHeight / list.scrollHeight) * 100);
+      const height = Math.max(12, (clientHeight / scrollHeight) * 100);
+      const maxScroll = scrollHeight - clientHeight;
+      const top = maxScroll > 0 ? (scrollTop / maxScroll) * (100 - height) : 0;
       thumb.style.height = `${height}%`;
-      const maxScroll = list.scrollHeight - list.clientHeight;
-      const top = maxScroll > 0 ? (list.scrollTop / maxScroll) * (100 - height) : 0;
-      thumb.style.top = `${top}%`;
+      thumb.style.transform = `translateY(${(top / height) * 100}%)`;
     }
   }
 }
 
-$("source-list").addEventListener("scroll", updateScrollIndicator, { passive: true });
+let scrollIndicatorFrame = 0;
+function scheduleScrollIndicator() {
+  if (scrollIndicatorFrame) return;
+  scrollIndicatorFrame = requestAnimationFrame(() => {
+    scrollIndicatorFrame = 0;
+    updateScrollIndicator();
+  });
+}
+
+$("source-list").addEventListener("scroll", scheduleScrollIndicator, { passive: true });
 
 {
-  const observer = new ResizeObserver(updateScrollIndicator);
+  const observer = new ResizeObserver(scheduleScrollIndicator);
   observer.observe($("source-list"));
 }
 
@@ -224,13 +239,19 @@ $("source-list").addEventListener("scroll", updateScrollIndicator, { passive: tr
 
 updateScrollIndicator();
 
+function paintFavorite(id) {
+  const { favorite } = sourceCards.get(id);
+  const isFavorite = preferences.favorites.includes(id);
+  favorite.setAttribute("aria-pressed", String(isFavorite));
+  favorite.title = isFavorite ? "Remove from favorites" : "Add to favorites";
+}
+
 function renderSources(active, availableSources, metric) {
   for (const { id } of SOURCES) {
-    const { status, favorite, switchInput } = sourceCards.get(id);
+    const { status, switchInput } = sourceCards.get(id);
     const enabled = preferences.enabled.includes(id);
     const isFavorite = preferences.favorites.includes(id);
-    favorite.setAttribute("aria-pressed", String(isFavorite));
-    favorite.title = isFavorite ? "Remove from favorites" : "Add to favorites";
+    paintFavorite(id);
     switchInput.checked = enabled;
 
     const result = state.results.get(id);
@@ -340,8 +361,14 @@ function emptyMessage(active, series) {
   return ["Forecasts unavailable", "Try refreshing or choose a source that covers this location."];
 }
 
+let outlookSignature = "";
 function renderOutlook() {
   const { times, series, metric, timezone } = view;
+  // Most renders (other sources responding, a new hour selected) leave the table unchanged.
+  const signature = JSON.stringify([metric, timezone, times,
+    series.map(({ id, name, values }) => [id, name, values.map((info) => info && [info.label, info.icon])])]);
+  if (signature === outlookSignature && $("outlook").firstElementChild) return;
+  outlookSignature = signature;
   const table = document.createElement("table");
   table.append(text("caption", metric === "snow" ? "Hourly snow forecast" : "Hourly conditions", "sr-only"));
   const header = table.createTHead().insertRow();
@@ -548,18 +575,31 @@ function selectTime(time, keyboard = false) {
   if (keyboard) announce(`Forecast details for ${detailLabel(time, view.timezone)}.`);
 }
 
+// Forecast responses arrive in bursts; render them once per frame instead of once per source.
+let renderFrame = 0;
+let announceWhenSettled = false;
+function scheduleRender() {
+  if (!renderFrame) renderFrame = requestAnimationFrame(render);
+}
+
 function render() {
+  cancelAnimationFrame(renderFrame);
+  renderFrame = 0;
   const now = Date.now();
   const { timezone } = preferences.location;
   const active = inComparison();
   const reportingSources = active.filter(({ id }) => reporting(id));
   const current = atHour(now);
+  // In :30/:45 offset zones the UTC-aligned current hour can still fall on yesterday's local date.
+  const today = dateKey(now, timezone);
   const available = new Set();
   let end = current;
   for (const { id } of reportingSources) {
     for (const { t } of state.results.get(id).rows) {
       if (t < current) continue;
-      available.add(dateKey(t, timezone));
+      const day = dateKey(t, timezone);
+      if (day < today) continue;
+      available.add(day);
       end = Math.max(end, t);
     }
   }
@@ -587,7 +627,7 @@ function render() {
   }));
   const availableSources = new Set(series.filter(({ values }) => values.some(value => value !== null)).map(({ id }) => id));
   if (!detailTimes.includes(state.time)) state.time = detailTimes.includes(current) ? current : firstPopulated ?? null;
-  const isToday = state.day === dateKey(now, timezone);
+  const isToday = state.day === today;
   view = { active, times, detailTimes, series, availableSources, metric, unit, timezone, isOutlook, isToday };
 
   renderSources(active, availableSources, metric);
@@ -597,10 +637,17 @@ function render() {
   renderAnalysis(active);
   chart.update(view, state.time);
   renderDetails();
+
+  if (announceWhenSettled && !isPending(active)) {
+    announceWhenSettled = false;
+    announce(`${availableSources.size} of ${active.length} sources reporting for the selected forecast in ${preferences.location.name}.`);
+  }
 }
 
 function withTimeout(signal, ms) {
-  if (typeof AbortSignal.any === "function") return AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+  if (typeof AbortSignal.any === "function") {
+    return { signal: AbortSignal.any([signal, AbortSignal.timeout(ms)]), done() {} };
+  }
   // Older browsers (Safari < 17.4, Chrome < 116) lack AbortSignal.any.
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
@@ -610,25 +657,37 @@ function withTimeout(signal, ms) {
   };
   if (signal.aborted) abort();
   else signal.addEventListener("abort", abort, { once: true });
-  return controller.signal;
+  return {
+    signal: controller.signal,
+    done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+    },
+  };
 }
 
-async function requestForecast(source, location, signal) {
+// fresh skips the short-lived cache of browser-side forecasts, for an explicit refresh.
+async function requestForecast(source, location, signal, fresh = false) {
   const feed = SOURCES.find(({ id }) => id === source);
-  if (source === "open-meteo" || feed.model) return fetchOpenMeteo(location, signal, feed);
-  if (feed.provider === "brightsky") return fetchBrightSky(location, signal, feed);
-  if (STATIC_HOSTING) return fetchBrowserForecast(source, location, signal);
+  if (source === "open-meteo" || feed.model) return fetchOpenMeteo(location, signal, feed, { fresh });
+  if (feed.provider === "brightsky") return fetchBrightSky(location, signal, feed, { fresh });
+  if (STATIC_HOSTING) return fetchBrowserForecast(source, location, signal, { fresh });
   const query = new URLSearchParams({ source, lat: location.latitude, lon: location.longitude });
-  const response = await fetch(`/api/weather?${query}`, { signal: withTimeout(signal, 8500) });
-  if (!response.ok) throw new Error("Source unavailable");
-  return response.json();
+  const timeout = withTimeout(signal, 8500);
+  try {
+    const response = await fetch(`/api/weather?${query}`, { signal: timeout.signal });
+    if (!response.ok) throw new Error("Source unavailable");
+    return await response.json();
+  } finally {
+    timeout.done();
+  }
 }
 
-async function fetchForecast(source, location, controller) {
+async function fetchForecast(source, location, controller, fresh = false) {
   const previous = state.results.get(source);
   let result;
   try {
-    const payload = await requestForecast(source, location, controller.signal);
+    const payload = await requestForecast(source, location, controller.signal, fresh);
     if (payload.source !== source || !["ok", "unsupported"].includes(payload.status) || !Array.isArray(payload.rows)) {
       throw new Error("Unexpected forecast response");
     }
@@ -643,18 +702,14 @@ async function fetchForecast(source, location, controller) {
   state.results.set(source, { ...result, checkedAt: Date.now() });
   if (result.status === "unavailable") scheduleRetry(source, location);
   else clearRetry(source);
-  render();
-
-  const active = inComparison();
-  if (!isPending(active)) {
-    announce(`${view.availableSources.size} of ${active.length} sources reporting for the selected forecast in ${preferences.location.name}.`);
-  }
+  announceWhenSettled = true;
+  scheduleRender();
 }
 
-function startForecast(source) {
+function startForecast(source, fresh = false) {
   const controller = new AbortController();
   state.pending.set(source, controller);
-  void fetchForecast(source, preferences.location, controller);
+  void fetchForecast(source, preferences.location, controller, fresh);
 }
 
 // Retries an unavailable source on its own, up to RETRY_DELAYS.length times.
@@ -667,8 +722,16 @@ function scheduleRetry(source, location) {
   }
   const timer = setTimeout(() => {
     state.retries.set(source, { attempt: attempt + 1 });
-    if (!samePlace(preferences.location, location) || state.pending.has(source) || !canReport(source) ||
-        state.results.get(source)?.status !== "unavailable" || !inComparison().some(({ id }) => id === source)) return;
+    if (!samePlace(preferences.location, location) || state.pending.has(source) ||
+        state.results.get(source)?.status !== "unavailable") return;
+    if (!canReport(source) || !inComparison().some(({ id }) => id === source)) {
+      // Out of the comparison for now: forget the failure so bringing the source back loads it again
+      // instead of showing "Temporarily unavailable" with no retry left to run.
+      state.results.delete(source);
+      clearRetry(source);
+      scheduleRender();
+      return;
+    }
     startForecast(source);
     render();
   }, RETRY_DELAYS[attempt]);
@@ -689,7 +752,7 @@ function loadForecasts(force = false) {
     if (!canReport(id) || state.pending.has(id)) continue;
     const previous = state.results.get(id);
     if (!force && previous && Date.now() - previous.checkedAt < 5 * 60_000) continue;
-    startForecast(id);
+    startForecast(id, force);
   }
   render();
 }
@@ -742,8 +805,6 @@ function forgetDeviceFix() {
 
 let locationVersion = 0;
 function chooseLocation(location) {
-  $("detect-location").disabled = false;
-  setGeoStatus("");
   const previous = preferences.location;
   cancelRetries();
   if (!samePlace(previous, location)) {
@@ -846,8 +907,12 @@ function setupSearch() {
     $("detect-location").disabled = true;
     setGeoStatus("Finding your location…", { progress: true });
     let shown = false;
+    // Ends the lookup. Fixes shown along the way leave the button disabled and progress up until now.
     const finish = () => {
-      if (lookup === version) lookup = null;
+      if (lookup !== version) return;
+      lookup = null;
+      $("detect-location").disabled = false;
+      setGeoStatus("");
     };
 
     function showPosition({ coords }, recent) {
@@ -876,13 +941,11 @@ function setupSearch() {
       } else {
         showPosition(position, !fresh);
       }
-      if (fresh) setGeoStatus("");
       return fresh;
     }
     function fail(error) {
       if (version !== locationVersion) return;
       finish();
-      $("detect-location").disabled = false;
       if (shown) {
         setGeoStatus("Current position unavailable. Showing your recent location.");
         // Keep the recent fix, but don't leave a "Recent" label that would persist across reloads.
@@ -962,6 +1025,9 @@ function setupSearch() {
     const location = matches[index];
     if (!location) return;
     locationVersion++;
+    // Supersedes any device location lookup still in progress.
+    $("detect-location").disabled = false;
+    setGeoStatus("");
     input.value = "";
     close();
     chooseLocation(location);

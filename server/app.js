@@ -52,13 +52,12 @@ function makeCache({ capacity, staleFor = 0 }) {
   const inFlight = new Map();
   return async function get(key, now, load) {
     const entry = entries.get(key);
-    if (entry) {
-      setBounded(entries, key, entry, capacity);
-      if (entry.expiresAt > now) return { data: entry.data, stale: false };
-      if (entry.retryAt > now) return { data: entry.data, stale: true };
-    }
-    if (inFlight.has(key)) return inFlight.get(key);
+    if (entry?.expiresAt > now) { setBounded(entries, key, entry, capacity); return { data: entry.data, stale: false }; }
+    if (entry?.retryAt > now) { setBounded(entries, key, entry, capacity); return { data: entry.data, stale: true }; }
     const canUseStale = entry && now < entry.expiresAt + staleFor;
+    // An entry past its stale window can never be served again.
+    if (entry && !canUseStale) entries.delete(key);
+    if (inFlight.has(key)) return inFlight.get(key);
     if (inFlight.size >= 32) {
       if (canUseStale) return { data: entry.data, stale: true };
       throw new Error("Provider capacity reached");
@@ -69,6 +68,7 @@ function makeCache({ capacity, staleFor = 0 }) {
     }).catch((error) => {
       if (canUseStale) {
         entry.retryAt = Math.min(now + 30_000, entry.expiresAt + staleFor);
+        setBounded(entries, key, entry, capacity);
         return { data: entry.data, stale: true };
       }
       throw error;
@@ -98,6 +98,7 @@ export function createApp({
 } = {}) {
   const forecastCache = makeCache({ capacity: 180, staleFor: HOUR });
   const searchCache = makeCache({ capacity: 200 });
+  const hourlyUrls = new Map();
   const allowRequest = makeRateLimiter(rateLimit);
 
   return async function app(request, { ip = "local", contact, requireSignIn = false } = {}) {
@@ -125,9 +126,10 @@ export function createApp({
           "Cache-Control": "no-store",
         });
       }
+      const versioned = url.searchParams.get("v") === asset.etag.slice(1, -1);
       const headers = {
         "Content-Type": asset.type,
-        "Cache-Control": route === "/" ? "no-cache" : "public, max-age=3600",
+        "Cache-Control": route === "/" ? "no-cache" : versioned ? "public, max-age=31536000, immutable" : "public, max-age=3600",
         ETag: asset.etag,
       };
       const matches = request.headers.get("If-None-Match")?.split(",")
@@ -169,7 +171,7 @@ export function createApp({
 
     try {
       const { data, stale } = await forecastCache(`${source}:${latitude},${longitude}`, now, async () => {
-        const { status, rows, expiresAt } = await getForecast(source, { latitude, longitude }, { fetcher, now, contact });
+        const { status, rows, expiresAt } = await getForecast(source, { latitude, longitude }, { fetcher, now, contact, hourlyUrls });
         return { data: { source, status, rows, retrievedAt: clock() }, expiresAt };
       });
       return json({ ...data, stale });

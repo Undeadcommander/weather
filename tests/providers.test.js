@@ -3,8 +3,9 @@ import test from "node:test";
 import { HOUR } from "../shared/weather.js";
 import { fetchBrightSky, normalizeBrightSky } from "../shared/bright-sky.js";
 import { fetchOpenMeteo, normalizeOpenMeteo } from "../shared/open-meteo.js";
+import { anySignal, createRequestCache } from "../shared/request-cache.js";
 import { createApp } from "../server/app.js";
-import { findLocations, normalizeMetNorway, normalizeNws } from "../server/providers.js";
+import { findLocations, getForecast, normalizeMetNorway, normalizeNws } from "../server/providers.js";
 
 test("qualified city searches filter by state before limiting results", async () => {
   const base = { name: "Portland", latitude: 45, longitude: -123, country_code: "US", timezone: "America/Los_Angeles" };
@@ -119,14 +120,14 @@ test("Open-Meteo and Bright Sky report unsupported places instead of failing", a
   assert.deepEqual([outside.source, outside.status, outside.rows], ["hrrr", "unsupported", []]);
 
   globalThis.fetch = reply({ error: true, reason: "Invalid value: Cannot initialize MultiDomains" }, 400);
-  await assert.rejects(fetchOpenMeteo(place, undefined, { id: "hrrr", model: "gfs_hrrr" }), /unavailable/);
+  await assert.rejects(fetchOpenMeteo(place, undefined, { id: "hrrr", model: "gfs_hrrr" }, { fresh: true }), /unavailable/);
   globalThis.fetch = reply({ error: true, reason: "No data is available for this location" }, 400);
   await assert.rejects(fetchOpenMeteo(place), /unavailable/);
 
   globalThis.fetch = reply({ detail: "No weather data" }, 404);
   assert.equal((await fetchBrightSky(place)).status, "unsupported");
   globalThis.fetch = reply({}, 500);
-  await assert.rejects(fetchBrightSky(place), /unavailable/);
+  await assert.rejects(fetchBrightSky(place, undefined, undefined, { fresh: true }), /unavailable/);
 });
 
 test("MET Norway converts m/s and preserves unavailable hourly fields", () => {
@@ -501,7 +502,7 @@ test("a trailing state-like word falls back to the full place name", async () =>
   ] });
   const matches = await findLocations("Tam Ky", { fetcher });
   assert.deepEqual(matches.map(({ name }) => name), ["Tam Ky"]);
-  assert.deepEqual(calls.map(({ name }) => name), ["Tam", "Tam Ky"]);
+  assert.deepEqual(calls.map(({ name }) => name), ["Tam", "Tam", "Tam Ky"], "KY is also a country code, so the US and the world are searched");
 });
 
 test("location searches skip parks, trails and other non-populated features", async () => {
@@ -512,4 +513,208 @@ test("location searches skip parks, trails and other non-populated features", as
   ] });
   const matches = await findLocations("Portland, OR", { fetcher });
   assert.deepEqual(matches.map(({ name }) => name), ["Portland"]);
+});
+
+test("two-letter country codes that are also US state codes find the country", async () => {
+  const berlinDe = { name: "Berlin", admin1: "Berlin", latitude: 52.52, longitude: 13.405, country: "Germany", country_code: "DE", timezone: "Europe/Berlin", feature_code: "PPLC" };
+  const berlinMd = place("Berlin", "Maryland");
+  for (const query of ["Berlin, DE", "Berlin DE"]) {
+    const { calls, fetcher } = geocoder({ Berlin: [berlinDe, berlinMd] });
+    const matches = await findLocations(query, { fetcher });
+    assert.deepEqual(matches.map(({ country }) => country), ["Germany"]);
+    assert.ok(calls.some(({ countryCode }) => countryCode === null), "the country is searched worldwide");
+  }
+
+  const toronto = geocoder({ Toronto: [
+    { name: "Toronto", admin1: "Ontario", latitude: 43.65, longitude: -79.38, country: "Canada", country_code: "CA", timezone: "America/Toronto", feature_code: "PPLA2" },
+    place("Toronto", "Ohio"),
+  ] });
+  assert.deepEqual((await findLocations("Toronto, CA", { fetcher: toronto.fetcher })).map(({ country }) => country), ["Canada"]);
+
+  const mumbai = geocoder({ Mumbai: [
+    { name: "Mumbai", admin1: "Maharashtra", latitude: 19.07, longitude: 72.88, country: "India", country_code: "IN", timezone: "Asia/Kolkata", feature_code: "PPLA" },
+  ] });
+  assert.deepEqual((await findLocations("Mumbai, IN", { fetcher: mumbai.fetcher })).map(({ country }) => country), ["India"]);
+});
+
+test("ambiguous codes still match the US state", async () => {
+  const { fetcher } = geocoder({ Dover: [
+    { name: "Dover", admin1: "England", latitude: 51.13, longitude: 1.31, country: "United Kingdom", country_code: "GB", timezone: "Europe/London", feature_code: "PPL" },
+    place("Dover", "Delaware"),
+  ] });
+  const matches = await findLocations("Dover, DE", { fetcher });
+  assert.deepEqual(matches.map(({ region }) => region), ["Delaware"]);
+});
+
+test("ambiguous codes prefer the US state over same-code foreign places", async () => {
+  const { fetcher } = geocoder({ Springfield: [
+    { name: "Springfield", admin1: "Kerala", latitude: 10.0, longitude: 76.3, country: "India", country_code: "IN", timezone: "Asia/Kolkata", feature_code: "PPL" },
+    place("Springfield", "Indiana"),
+  ] });
+  const matches = await findLocations("Springfield, IN", { fetcher });
+  assert.deepEqual(matches.map(({ region }) => region), ["Indiana"]);
+});
+
+test("ambiguous codes find the US state even past the worldwide result cap", async () => {
+  const foreign = Array.from({ length: 100 }, (_, i) => ({ name: "Lakewood", admin1: `Region ${i}`, latitude: 4 + i / 100,
+    longitude: -74, country: "Colombia", country_code: "CO", timezone: "America/Bogota", feature_code: "PPL" }));
+  const fetcher = async (url) => Response.json({
+    results: url.searchParams.get("countryCode") === "US" ? [place("Lakewood", "Colorado")] : foreign,
+  });
+  const matches = await findLocations("Lakewood, CO", { fetcher });
+  assert.deepEqual(matches.map(({ region }) => region), ["Colorado"]);
+});
+
+test("non-shared state codes keep US-only searches", async () => {
+  const { calls, fetcher } = geocoder({ Austin: [place("Austin", "Texas")] });
+  const matches = await findLocations("Austin, TX", { fetcher });
+  assert.deepEqual(matches.map(({ region }) => region), ["Texas"]);
+  assert.equal(calls[0].countryCode, "US");
+});
+
+test("NWS reuses its hourly endpoint and looks it up again when it moves", async () => {
+  const hourlyUrls = new Map();
+  const visited = [];
+  let gridPath = "/gridpoints/MTR/85,105/forecast/hourly";
+  let failOld = false;
+  const fetcher = async (url) => {
+    visited.push(url.href);
+    if (url.pathname.startsWith("/points/")) {
+      return Response.json({ properties: { forecastHourly: `https://api.weather.gov${gridPath}` } });
+    }
+    if (failOld && url.pathname === "/gridpoints/MTR/85,105/forecast/hourly") {
+      failOld = false;
+      return new Response(null, { status: 404 });
+    }
+    return Response.json(nws());
+  };
+  const coords = { latitude: "37.7749", longitude: "-122.4194" };
+  assert.equal((await getForecast("nws", coords, { fetcher, now: NOW, hourlyUrls })).status, "ok");
+  assert.deepEqual(visited, [
+    "https://api.weather.gov/points/37.7749,-122.4194",
+    "https://api.weather.gov/gridpoints/MTR/85,105/forecast/hourly",
+  ]);
+
+  visited.length = 0;
+  assert.equal((await getForecast("nws", coords, { fetcher, now: NOW, hourlyUrls })).status, "ok");
+  assert.deepEqual(visited, ["https://api.weather.gov/gridpoints/MTR/85,105/forecast/hourly"]);
+
+  visited.length = 0;
+  failOld = true;
+  gridPath = "/gridpoints/MTR/86,105/forecast/hourly";
+  assert.equal((await getForecast("nws", coords, { fetcher, now: NOW, hourlyUrls })).status, "ok");
+  assert.deepEqual(visited, [
+    "https://api.weather.gov/gridpoints/MTR/85,105/forecast/hourly",
+    "https://api.weather.gov/points/37.7749,-122.4194",
+    "https://api.weather.gov/gridpoints/MTR/86,105/forecast/hourly",
+  ]);
+
+  visited.length = 0;
+  await getForecast("nws", coords, { fetcher, now: NOW });
+  await getForecast("nws", coords, { fetcher, now: NOW });
+  assert.equal(visited.filter(url => url.includes("/points/")).length, 2);
+});
+
+test("browser request cache shares in-flight loads, expires entries and refreshes on demand", async () => {
+  const get = createRequestCache({ capacity: 2 });
+  let loads = 0;
+  const gate = Promise.withResolvers();
+  const load = async () => {
+    loads++;
+    await gate.promise;
+    return { value: { n: loads }, expiresAt: Date.now() + 60_000 };
+  };
+  const both = Promise.all([get("a", load), get("a", load)]);
+  gate.resolve();
+  const [first, second] = await both;
+  assert.equal(loads, 1);
+  assert.equal(first, second);
+  assert.equal(await get("a", load), first);
+  assert.equal(loads, 1);
+  assert.deepEqual(await get("a", load, { fresh: true }), { n: 2 });
+  await get("b", load);
+  await get("c", load);
+  await get("a", load);
+  assert.equal(loads, 5, "the least recently used entry is evicted at capacity");
+  const expired = createRequestCache();
+  let calls = 0;
+  const once = async () => ({ value: ++calls, expiresAt: Date.now() - 1 });
+  await expired("x", once);
+  await expired("x", once);
+  assert.equal(calls, 2, "already expired results are not cached");
+  await assert.rejects(expired("y", async () => { throw new Error("down"); }), /down/);
+  assert.equal(await expired("y", async () => ({ value: "up", expiresAt: Date.now() + 1000 })), "up");
+});
+
+test("one caller aborting never cancels a shared browser request another caller still needs", async () => {
+  const get = createRequestCache();
+  const gate = Promise.withResolvers();
+  let upstream;
+  const load = async (signal) => {
+    upstream = signal;
+    await gate.promise;
+    return { value: "forecast", expiresAt: Date.now() + 1000 };
+  };
+  const leaving = new AbortController();
+  const staying = new AbortController();
+  const left = get("k", load, { signal: leaving.signal });
+  const stayed = get("k", load, { signal: staying.signal });
+  leaving.abort(new Error("left"));
+  await assert.rejects(left, /left/);
+  assert.equal(upstream.aborted, false);
+  gate.resolve();
+  assert.equal(await stayed, "forecast");
+
+  const lone = new AbortController();
+  const pending = get("solo", async (signal) => {
+    upstream = signal;
+    return new Promise(() => {});
+  }, { signal: lone.signal });
+  await Promise.resolve();
+  lone.abort(new Error("gone"));
+  await assert.rejects(pending, /gone/);
+  assert.equal(upstream.aborted, true, "the request is cancelled once nobody waits for it");
+});
+
+test("a fresh browser request never reuses one already running", async () => {
+  const get = createRequestCache();
+  const old = Promise.withResolvers();
+  const stale = get("k", () => old.promise);
+  const fresh = await get("k", async () => ({ value: "new", expiresAt: Date.now() + 60_000 }), { fresh: true });
+  assert.equal(fresh, "new");
+  old.resolve({ value: "old", expiresAt: Date.now() + 60_000 });
+  assert.equal(await stale, "old");
+  assert.equal(await get("k", async () => ({ value: "reloaded", expiresAt: Date.now() + 60_000 })), "new",
+    "the superseded request does not overwrite the newer cached value");
+});
+
+test("anySignal combines signals without AbortSignal.any", (context) => {
+  const original = AbortSignal.any;
+  context.after(() => { AbortSignal.any = original; });
+  AbortSignal.any = undefined;
+  assert.equal(anySignal([undefined, null]), undefined);
+  const only = new AbortController();
+  assert.equal(anySignal([only.signal, undefined]), only.signal);
+  const a = new AbortController();
+  const b = new AbortController();
+  const combined = anySignal([a.signal, b.signal]);
+  assert.equal(combined.aborted, false);
+  b.abort(new Error("timeout"));
+  assert.equal(combined.aborted, true);
+  assert.match(combined.reason.message, /timeout/);
+  const done = new AbortController();
+  done.abort("early");
+  assert.equal(anySignal([a.signal, done.signal]).reason, "early");
+});
+
+test("hash-versioned assets are immutable while unversioned assets revalidate", async () => {
+  const app = createApp({ assets: new Map([
+    ["/", { type: "text/html; charset=utf-8", etag: '"page"', body: () => "<h1>Skylens</h1>" }],
+    ["/app.js", { type: "text/javascript; charset=utf-8", etag: '"abc123"', body: () => "export {};" }],
+  ]) });
+  const cacheControl = async (path) => (await request(app, path)).headers.get("Cache-Control");
+  assert.equal(await cacheControl("/app.js?v=abc123"), "public, max-age=31536000, immutable");
+  assert.equal(await cacheControl("/app.js?v=stale"), "public, max-age=3600");
+  assert.equal(await cacheControl("/app.js"), "public, max-age=3600");
+  assert.equal(await cacheControl("/"), "no-cache");
 });
