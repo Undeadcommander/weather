@@ -14,7 +14,8 @@ function browserFetcher(signal) {
   });
 }
 
-export async function fetchBrowserForecast(source, { latitude, longitude }, signal, { fresh = false } = {}) {
+// Cached until the provider's own expiry, even on an explicit refresh (MET Norway's terms require it).
+export async function fetchBrowserForecast(source, { latitude, longitude }, signal) {
   if (!["met-norway", "nws"].includes(source)) throw new RangeError("Unknown forecast source");
   const point = { latitude: latitude.toFixed(4), longitude: longitude.toFixed(4) };
   const key = `${source}:${point.latitude}:${point.longitude}`;
@@ -25,7 +26,7 @@ export async function fetchBrowserForecast(source, { latitude, longitude }, sign
       value: { source, status: result.status, rows: result.rows, retrievedAt: now, stale: false },
       expiresAt: result.expiresAt,
     };
-  }, { signal, fresh });
+  }, { signal });
 }
 
 export function findBrowserLocations(query, signal, { fresh = false } = {}) {

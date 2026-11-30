@@ -666,12 +666,13 @@ function withTimeout(signal, ms) {
   };
 }
 
-// fresh skips the short-lived cache of browser-side forecasts, for an explicit refresh.
+// fresh skips the short-lived cache of browser-side forecasts, for an explicit refresh. MET Norway and
+// NWS are exempt: their cache follows each provider's own expiry, which a refresh must still honor.
 async function requestForecast(source, location, signal, fresh = false) {
   const feed = SOURCES.find(({ id }) => id === source);
   if (source === "open-meteo" || feed.model) return fetchOpenMeteo(location, signal, feed, { fresh });
   if (feed.provider === "brightsky") return fetchBrightSky(location, signal, feed, { fresh });
-  if (STATIC_HOSTING) return fetchBrowserForecast(source, location, signal, { fresh });
+  if (STATIC_HOSTING) return fetchBrowserForecast(source, location, signal);
   const query = new URLSearchParams({ source, lat: location.latitude, lon: location.longitude });
   const timeout = withTimeout(signal, 8500);
   try {
