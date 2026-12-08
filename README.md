@@ -4,64 +4,52 @@
 
 **See how much weather forecasts agree before you trust any one of them.**
 
-Most weather apps show a single forecast. Skylens shows several side by side for the same place and hour. Where the forecasts agree, you can plan with more confidence. Where they disagree, you know the weather is less certain.
+Many weather apps show a single forecast. Skylens puts forecasts from many weather services and models (its *sources*) side by side for the same place and hour, so you can see where they agree and where the outlook is uncertain.
 
 **[Open Skylens →](https://undeadcommander.github.io/weather/)**
 
-## Why compare forecasts?
+Free, no sign-up, nothing to install.
 
-Every forecast comes from a numerical weather model. Each model starts from slightly different data, uses different physics and resolution, and runs on its own schedule. When models agree, the atmosphere is usually behaving predictably. When they spread apart, for example by a 10° difference in tomorrow's high or a 20% chance of rain against 80%, the forecast is uncertain. A single app's number hides that.
+![Skylens in light mode comparing hourly temperature forecasts from five sources.](docs/dashboard-overview.jpg)
 
-Skylens puts the forecasts in one chart so you can see that spread for yourself.
+*Tomorrow's temperature from five sources: the three selected by default plus two added.*
 
 ## What you can do
 
-- **Compare hour by hour.** Chart temperature, rain chance, and wind from every selected source on one timeline, in the location's local time, up to 16 days ahead.
-- **Find the biggest disagreement.** The *Greatest difference* panel shows where the sources disagree most and links to the exact values behind it.
-- **See the overall picture.** The headline reading averages all reporting sources, and the humidity, wind, and rain figures use their median. Hover over the chart to see those readings for any hour.
-- **Scan conditions and snow.** An hourly outlook table shows each source's predicted sky conditions and snowfall. Click a row to see the details for that hour.
-- **Look up any place.** Search for a city or state, such as `Portland, OR` or `Portland, Maine`, or use your device's location.
-- **Choose your sources.** Choose from more than 30 forecasts, from global models to high-resolution regional ones. Turn sources on or off, star favorites, and filter the comparison to favorites only.
-- **Make it yours.** Switch between °F/mph and °C/km/h, light and dark mode, and six color palettes. Skylens remembers your choices and last location in your browser.
+- **Compare hour by hour:** View temperature, rain chance, wind, and sky conditions—plus snow when a source forecasts it—in local time for up to 16 days.
+- **See where forecasts disagree:** Skylens highlights the biggest gap between sources (the **Greatest difference** card) for temperature, rain chance, and wind at any hour.
+- **Choose what you compare:** Three sources are on by default. Add 30+ more, mark favorites, search any city, or use your device's location.
+- **Make it yours:** Switch between `°F`/`mph` and `°C`/`km/h`, pick light or dark mode with a choice of color themes, and use it with a keyboard or screen reader.
 
-Skylens also works with a keyboard and screen readers. You can step through the chart's hours with the arrow keys, and every value is also available in a table.
+![Skylens in dark mode showing the hourly conditions table across three sources.](docs/conditions-dark.jpg)
+
+*Dark mode, comparing hourly sky conditions across the three default sources.*
 
 ## Forecast sources
 
-By default, Skylens compares three widely used forecast services:
+Skylens compares three sources by default:
 
-| Source | Coverage |
+| Source | Area covered |
 | --- | --- |
-| [Open-Meteo](https://open-meteo.com/) | Global, blended from several models |
-| [MET Norway](https://www.met.no/en) | Global, from the Norwegian Meteorological Institute |
+| [Open-Meteo](https://open-meteo.com/) | Worldwide, combines several models |
+| [MET Norway](https://www.met.no/en) | Worldwide, from the Norwegian Meteorological Institute |
 | [National Weather Service](https://www.weather.gov/) | United States and its territories |
 
-You can also add more sources from the source list. Most are individual models, delivered through Open-Meteo:
-
-- **Global models:** NOAA GFS (US), DWD ICON (Germany), ECMWF IFS and ECMWF HRES 9 km (Europe), Canada GEM, Japan JMA, Météo-France, UK Met Office, and China CMA GRAPES
-- **AI models:** ECMWF AIFS, DWD AICON, and NOAA AIGFS
-- **Ensemble:** NOAA HGEFS Ensemble Mean, the average of NOAA's hybrid ensemble members
-- **Station forecasts:** DWD MOSMIX, the German Weather Service's statistical forecasts for weather stations worldwide, delivered through [Bright Sky](https://brightsky.dev/)
-- **North American regional models:** NOAA HRRR and National Blend of Models (continental US), Canada RDPS, HRDPS, and HRDPS West
-- **European regional models:** DWD ICON-D2 and ICON-EU, Météo-France AROME, AROME HD, and ARPEGE Europe, UK Met Office UKV, KNMI and DMI HARMONIE-AROME, MetCoOp Nordic, MeteoSwiss ICON-CH, and Italia Meteo ICON-2I
-- **Asian regional model:** Japan JMA MSM
-
-Regional models only cover their own part of the world. Skylens marks them *Outside coverage* anywhere else.
-
-Each source has its own chart color and line pattern. Forecast range and available measurements vary by source, and Skylens leaves missing hours and fields blank rather than filling them in.
-
-## How the numbers are handled
-
-- Skylens aligns every forecast to the same hours in UTC and shows them in the location's time zone.
-- Rain chance applies to the hour that begins at the time shown. MET Norway doesn't publish rain chance, and its longer-range forecasts can be several hours apart.
-- Snow amounts come from the Open-Meteo sources and, like their sky conditions, apply to the hour that begins at the time shown. MET Norway, the National Weather Service and DWD MOSMIX don't publish hourly amounts, so they show *Snow possible* when they forecast snow or sleet.
-- When the National Weather Service gives a wind range, Skylens uses its midpoint.
-- DWD MOSMIX doesn't publish rain chance for most places, and Skylens estimates its humidity from the dew point when the station doesn't report it.
-- Skylens labels forecasts that come from its cache.
+You can add 30+ more in the app. Regional sources show *Outside coverage* outside their region, and a value a source doesn't publish appears as a dash (—).
 
 ## Privacy
 
-Skylens has no accounts, no tracking, and no cookies. Preferences stay in your browser's local storage. If you use your device's location, Skylens rounds it to about 100 meters and uses it only to request forecasts from the providers. It keeps your last location in your browser for 30 days so the next lookup can show weather right away, and forgets it if you take away location access.
+The website has no accounts, no tracking, and no cookies. Your settings and the last place you looked up stay in your browser until you change them. If you use device location, Skylens rounds it to about 100 meters, uses it only to request forecasts from the weather services, and keeps a recent copy for up to 30 days so repeat visits load faster. It forgets that copy if you turn location access off.
+
+## For developers
+
+Requires Node.js 22 or newer.
+
+```bash
+npm install
+npm run dev   # Build and serve on http://127.0.0.1:3000
+npm test      # Run unit tests
+```
 
 ## Credits
 
