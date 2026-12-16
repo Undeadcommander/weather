@@ -820,17 +820,25 @@ test("fetchOpenMeteo aborts promptly during 429 backoff without holding the slot
     await gate;
     return Response.json(openMeteo(Math.floor(Date.now() / HOUR) * HOUR));
   };
+  const batchController = new AbortController();
   const batch = Array.from({ length: 6 }, (_, i) => fetchOpenMeteo(
     { latitude: 12.34, longitude: 56.78 },
-    undefined,
+    batchController.signal,
     { id: `after-abort-test-${i}`, model: `model_${i}` },
     { fresh: true },
   ));
-  const timer = setTimeout(() => openGate(), 1000);
-  await gate;
-  clearTimeout(timer);
-  assert.equal(dispatched, 6, "a slot was still held after the aborted backoff");
-  for (const result of await Promise.all(batch)) assert.equal(result.status, "ok");
+  try {
+    const timer = setTimeout(() => openGate(), 1000);
+    await gate;
+    clearTimeout(timer);
+    assert.equal(dispatched, 6, "a slot was still held after the aborted backoff");
+    for (const result of await Promise.all(batch)) assert.equal(result.status, "ok");
+  } finally {
+    // On failure, drop any request still queued so it cannot reach the real fetch once
+    // context.after restores it, or hold a slot in the shared limiter for later tests.
+    batchController.abort();
+    await Promise.allSettled(batch);
+  }
 });
 
 test("createApp includes configured inline script hashes in CSP script-src", async () => {
