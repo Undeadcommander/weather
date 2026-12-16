@@ -7,7 +7,11 @@ const forecasts = createRequestCache({ capacity: 64 });
 const limitOpenMeteo = createConcurrencyLimiter(6);
 const FORECAST_TTL = 5 * 60_000;
 const REQUEST_TIMEOUT = 10_000;
-const TOTAL_DEADLINE = 30_000;
+// Budget for one request, plus a possible 429 retry, counted from when it gets a slot.
+const RUN_DEADLINE = 20_000;
+// Separate cap on time spent waiting for a slot, so a slow wave cannot starve later ones of
+// their run budget but a hung Open-Meteo still cannot hold the queue indefinitely.
+const QUEUE_WAIT = 45_000;
 
 function sleepAbortable(ms, signal) {
   if (signal?.aborted) return Promise.reject(signal.reason);
@@ -81,16 +85,17 @@ export async function fetchOpenMeteo({ latitude, longitude }, signal, source = {
     hourly: "temperature_2m,precipitation_probability,snowfall,wind_speed_10m,relative_humidity_2m,weather_code,is_day",
   });
   return forecasts(`${source.id}|${url.href}`, (shared) => {
-    const deadlineAt = performance.now() + TOTAL_DEADLINE;
-    const queuedSignal = anySignal([shared, AbortSignal.timeout(TOTAL_DEADLINE)]);
+    const queuedSignal = anySignal([shared, AbortSignal.timeout(QUEUE_WAIT)]);
     return limitOpenMeteo(async () => {
-      // Start the per-attempt timeout only when dispatched, bounded by the overall queue+run deadline.
+      // The run budget starts at dispatch, so time spent queued for a slot never eats into it.
+      const deadlineAt = performance.now() + RUN_DEADLINE;
+      const runSignal = anySignal([shared, AbortSignal.timeout(RUN_DEADLINE)]);
       function request() {
         const remaining = deadlineAt - performance.now();
         if (remaining <= 0) throw new DOMException("Open-Meteo deadline exceeded", "TimeoutError");
         const timeout = AbortSignal.timeout(Math.min(REQUEST_TIMEOUT, remaining));
         return fetch(url, {
-          signal: anySignal([queuedSignal, timeout]),
+          signal: anySignal([runSignal, timeout]),
           credentials: "omit",
           referrerPolicy: "no-referrer",
           redirect: "manual",
@@ -101,8 +106,7 @@ export async function fetchOpenMeteo({ latitude, longitude }, signal, source = {
         const delay = rateLimitDelay(response.headers.get("Retry-After"));
         if (delay <= 2000 && deadlineAt - performance.now() - delay >= 2500) {
           await response.body?.cancel();
-          await sleepAbortable(delay, queuedSignal);
-          queuedSignal.throwIfAborted();
+          await sleepAbortable(delay, runSignal);
           response = await request();
         }
       }

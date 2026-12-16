@@ -31,7 +31,8 @@ const [assets, themeInitResult] = await Promise.all([
 ]);
 
 const themeScript = new TextDecoder().decode(themeInitResult.outputFiles[0].contents).trim();
-if (!themeScript || /<\/script/i.test(themeScript)) {
+// `</script`, `<script` and `<!--` can all change how the HTML parser ends an inline script.
+if (!themeScript || /<\/script|<script|<!--/i.test(themeScript)) {
   throw new Error("theme-init.js output is empty or unsafe to inline");
 }
 const themeScriptHash = `'sha256-${createHash("sha256").update(themeScript).digest("base64")}'`;

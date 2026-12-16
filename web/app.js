@@ -32,8 +32,8 @@ function readPreferences() {
 
 const preferences = readPreferences();
 const state = { day: null, metric: "temp", time: null, results: new Map(), pending: new Map(), retries: new Map() };
-// Upper-bound delays before each automatic retry (jittered to 75–100% so bursts spread out
-// without exceeding each cap, keeping deterministic clock-based tests within 10 s per attempt).
+// Upper-bound delays before each automatic retry; each is jittered to 75–100% of its value so
+// sources that failed together do not all retry at the same moment.
 const RETRY_DELAYS = [2_000, 5_000, 10_000];
 let resultVersion = 0;
 let view;

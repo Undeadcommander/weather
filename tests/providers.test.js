@@ -810,13 +810,27 @@ test("fetchOpenMeteo aborts promptly during 429 backoff without holding the slot
   await assert.rejects(pending, /aborted in backoff/);
   assert.equal(calls, 1);
   assert.ok(Date.now() - started < 500, "backoff sleep must abort immediately");
-  const next = await fetchOpenMeteo(
+
+  // All 6 slots must be free again: 6 concurrent requests must all reach fetch before any answers.
+  let dispatched = 0;
+  let openGate;
+  const gate = new Promise((resolve) => { openGate = resolve; });
+  globalThis.fetch = async () => {
+    if (++dispatched === 6) openGate();
+    await gate;
+    return Response.json(openMeteo(Math.floor(Date.now() / HOUR) * HOUR));
+  };
+  const batch = Array.from({ length: 6 }, (_, i) => fetchOpenMeteo(
     { latitude: 12.34, longitude: 56.78 },
     undefined,
-    { id: "after-abort-test", model: "icon_seamless" },
+    { id: `after-abort-test-${i}`, model: `model_${i}` },
     { fresh: true },
-  );
-  assert.equal(next.status, "ok");
+  ));
+  const timer = setTimeout(() => openGate(), 1000);
+  await gate;
+  clearTimeout(timer);
+  assert.equal(dispatched, 6, "a slot was still held after the aborted backoff");
+  for (const result of await Promise.all(batch)) assert.equal(result.status, "ok");
 });
 
 test("createApp includes configured inline script hashes in CSP script-src", async () => {
