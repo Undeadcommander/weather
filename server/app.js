@@ -4,29 +4,20 @@ import { OPEN_METEO_ORIGIN } from "../shared/open-meteo.js";
 import { findLocations, getForecast, ProviderError } from "./providers.js";
 
 const SOURCE_IDS = new Set(["met-norway", "nws"]);
-const SECURITY_HEADERS = {
-  "Content-Security-Policy": [
-    "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self'",
-    "font-src 'self'", `connect-src 'self' ${OPEN_METEO_ORIGIN} ${BRIGHT_SKY_ORIGIN}`, "base-uri 'none'", "object-src 'none'",
-    "frame-ancestors 'none'", "form-action 'self'",
-  ].join("; "),
-  "X-Content-Type-Options": "nosniff",
-  "X-Frame-Options": "DENY",
-  "Referrer-Policy": "no-referrer",
-  "Permissions-Policy": "camera=(), microphone=(), geolocation=(self)",
-  "Cross-Origin-Resource-Policy": "same-origin",
-};
-
-function respond(body, status, headers) {
-  return new Response(body, { status, headers: { ...SECURITY_HEADERS, ...headers } });
-}
-
-function json(body, status = 200, headers = {}) {
-  return respond(JSON.stringify(body), status, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-    ...headers,
-  });
+function securityHeaders(scriptHashes = []) {
+  const scriptSrc = scriptHashes.length ? `script-src 'self' ${scriptHashes.join(" ")}` : "script-src 'self'";
+  return {
+    "Content-Security-Policy": [
+      "default-src 'self'", scriptSrc, "style-src 'self'", "img-src 'self'",
+      "font-src 'self'", `connect-src 'self' ${OPEN_METEO_ORIGIN} ${BRIGHT_SKY_ORIGIN}`, "base-uri 'none'", "object-src 'none'",
+      "frame-ancestors 'none'", "form-action 'self'",
+    ].join("; "),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(self)",
+    "Cross-Origin-Resource-Policy": "same-origin",
+  };
 }
 
 function providerFailure(source, error) {
@@ -95,7 +86,15 @@ export function createApp({
   fetcher = (url, options) => fetch(url, options),
   clock = Date.now,
   rateLimit = 90,
+  scriptHashes = [],
 } = {}) {
+  const baseHeaders = securityHeaders(scriptHashes);
+  const respond = (body, status, headers) => new Response(body, { status, headers: { ...baseHeaders, ...headers } });
+  const json = (body, status = 200, headers = {}) => respond(JSON.stringify(body), status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    ...headers,
+  });
   const forecastCache = makeCache({ capacity: 180, staleFor: HOUR });
   const searchCache = makeCache({ capacity: 200 });
   const hourlyUrls = new Map();

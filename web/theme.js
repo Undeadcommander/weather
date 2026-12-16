@@ -1,4 +1,5 @@
 export function initializeTheme() {
+  if (!window.skylensTheme) return;
   const root = document.documentElement;
   const toggle = document.getElementById("theme-toggle");
   const button = document.getElementById("theme-button");

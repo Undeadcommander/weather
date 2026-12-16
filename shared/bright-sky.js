@@ -5,6 +5,7 @@ import { HOUR } from "./weather.js";
 export const BRIGHT_SKY_ORIGIN = "https://api.brightsky.dev";
 const forecasts = createRequestCache({ capacity: 64 });
 const FORECAST_TTL = 5 * 60_000;
+const REQUEST_TIMEOUT = 10_000;
 
 function skyCondition(icon) {
   if (typeof icon !== "string") return null;
@@ -55,7 +56,7 @@ export async function fetchBrightSky({ latitude, longitude }, signal, source = {
     units: "dwd",
   });
   return forecasts(`${source.id}|${url.href}`, async (shared) => {
-    const timeout = AbortSignal.timeout(4500);
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT);
     const response = await fetch(url, {
       signal: anySignal([shared, timeout]),
       credentials: "omit",

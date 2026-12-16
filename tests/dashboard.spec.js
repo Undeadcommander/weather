@@ -150,6 +150,9 @@ for (const width of [1440, 900, 320]) {
     }
     await expect(sourceList).toHaveAttribute("tabindex", "0");
     expect(await sourceList.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+    await expect(sourceList).toHaveClass(/\bhas-overflow\b/);
+    await expect(page.locator("#source-scroll-track")).toHaveCSS("opacity", "1");
+    await expect.poll(() => page.locator("#source-scroll-thumb").evaluate(el => parseFloat(el.style.height))).toBeGreaterThan(0);
     await sourceList.focus();
     await page.keyboard.press("ArrowDown");
     await expect.poll(() => sourceList.evaluate(element => element.scrollTop)).toBeGreaterThan(0);

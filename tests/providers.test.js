@@ -3,7 +3,7 @@ import test from "node:test";
 import { HOUR } from "../shared/weather.js";
 import { fetchBrightSky, normalizeBrightSky } from "../shared/bright-sky.js";
 import { fetchOpenMeteo, normalizeOpenMeteo } from "../shared/open-meteo.js";
-import { anySignal, createRequestCache } from "../shared/request-cache.js";
+import { anySignal, createConcurrencyLimiter, createRequestCache } from "../shared/request-cache.js";
 import { createApp } from "../server/app.js";
 import { findLocations, getForecast, normalizeMetNorway, normalizeNws } from "../server/providers.js";
 
@@ -717,4 +717,114 @@ test("hash-versioned assets are immutable while unversioned assets revalidate", 
   assert.equal(await cacheControl("/app.js?v=stale"), "public, max-age=3600");
   assert.equal(await cacheControl("/app.js"), "public, max-age=3600");
   assert.equal(await cacheControl("/"), "no-cache");
+});
+
+test("createConcurrencyLimiter bounds in-flight tasks, prioritizes urgent tasks, and drops aborted waiters", async () => {
+  const limit = createConcurrencyLimiter(2);
+  let active = 0;
+  let maxActive = 0;
+  const order = [];
+  const gates = [];
+  const makeTask = (label) => () => new Promise((resolve) => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    order.push(label);
+    gates.push(() => { active--; resolve(label); });
+  });
+
+  const t1 = limit(makeTask("a"));
+  const t2 = limit(makeTask("b"));
+  const abortMe = new AbortController();
+  const tAborted = limit(makeTask("aborted"), { signal: abortMe.signal });
+  const t3 = limit(makeTask("normal"));
+  const tPriority = limit(makeTask("priority"), { priority: true });
+  abortMe.abort(new Error("cancelled"));
+
+  await assert.rejects(tAborted, /cancelled/);
+  assert.equal(maxActive, 2);
+  while (gates.length) {
+    gates.shift()();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  assert.deepEqual(await Promise.all([t1, t2, t3, tPriority]), ["a", "b", "normal", "priority"]);
+  assert.equal(maxActive, 2);
+  assert.deepEqual(order, ["a", "b", "priority", "normal"]);
+});
+
+test("createConcurrencyLimiter releases slots on synchronous throw and evicts cache-aborted waiters", async () => {
+  const limit = createConcurrencyLimiter(1);
+  const cache = createRequestCache();
+  let releaseFirst;
+  const first = limit(() => new Promise((resolve) => { releaseFirst = resolve; }));
+
+  // Synchronous throw inside a queued task must not wedge the limiter.
+  const failing = limit(() => { throw new Error("sync boom"); });
+
+  // A waiter queued through createRequestCache must leave the queue when its caller aborts.
+  let ranAborted = false;
+  let queuedIntoLimiter = false;
+  const caller = new AbortController();
+  const cached = cache("k1", (shared) => {
+    queuedIntoLimiter = true;
+    return limit(() => {
+      ranAborted = true;
+      return { value: "never", expiresAt: Date.now() + 60_000 };
+    }, { signal: shared });
+  }, { signal: caller.signal });
+  // Yield a turn so createRequestCache invokes load() and actually enqueues the waiter before aborting.
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(queuedIntoLimiter, true);
+  caller.abort(new Error("caller gone"));
+  await assert.rejects(cached, /caller gone/);
+
+  const trailing = limit(() => "recovered");
+  releaseFirst("done");
+  assert.equal(await first, "done");
+  await assert.rejects(failing, /sync boom/);
+  assert.equal(await trailing, "recovered");
+  assert.equal(ranAborted, false);
+});
+
+test("fetchOpenMeteo aborts promptly during 429 backoff without holding the slot", async (context) => {
+  const original = globalThis.fetch;
+  context.after(() => { globalThis.fetch = original; });
+  let calls = 0;
+  globalThis.fetch = async (url) => {
+    calls++;
+    if (url.searchParams.get("models") === "gfs_seamless") {
+      return new Response("", { status: 429, headers: { "Retry-After": "1.5" } });
+    }
+    return Response.json(openMeteo(Math.floor(Date.now() / HOUR) * HOUR));
+  };
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = fetchOpenMeteo(
+    { latitude: 12.34, longitude: 56.78 },
+    controller.signal,
+    { id: "backoff-abort-test", model: "gfs_seamless" },
+    { fresh: true },
+  );
+  // Wait for the first 429 response to enter backoff, then abort immediately.
+  await new Promise((r) => setTimeout(r, 30));
+  controller.abort(new Error("aborted in backoff"));
+  await assert.rejects(pending, /aborted in backoff/);
+  assert.equal(calls, 1);
+  assert.ok(Date.now() - started < 500, "backoff sleep must abort immediately");
+  const next = await fetchOpenMeteo(
+    { latitude: 12.34, longitude: 56.78 },
+    undefined,
+    { id: "after-abort-test", model: "icon_seamless" },
+    { fresh: true },
+  );
+  assert.equal(next.status, "ok");
+});
+
+test("createApp includes configured inline script hashes in CSP script-src", async () => {
+  const hash = "'sha256-testHashValue='";
+  const app = createApp({
+    assets: new Map([["/", { type: "text/html; charset=utf-8", etag: '"h"', body: () => "<!doctype html>" }]]),
+    scriptHashes: [hash],
+  });
+  const response = await request(app, "/");
+  assert.match(response.headers.get("Content-Security-Policy"), /script-src 'self' 'sha256-testHashValue=';/);
 });

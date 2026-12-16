@@ -32,8 +32,10 @@ function readPreferences() {
 
 const preferences = readPreferences();
 const state = { day: null, metric: "temp", time: null, results: new Map(), pending: new Map(), retries: new Map() };
-// Delays before each automatic retry of a source whose forecast came back unavailable.
+// Upper-bound delays before each automatic retry (jittered to 75–100% so bursts spread out
+// without exceeding each cap, keeping deterministic clock-based tests within 10 s per attempt).
 const RETRY_DELAYS = [2_000, 5_000, 10_000];
+let resultVersion = 0;
 let view;
 let hourSignature = "";
 
@@ -237,7 +239,7 @@ $("source-list").addEventListener("scroll", scheduleScrollIndicator, { passive: 
   }
 }
 
-updateScrollIndicator();
+scheduleScrollIndicator();
 
 function paintFavorite(id) {
   const { favorite } = sourceCards.get(id);
@@ -283,6 +285,7 @@ function renderSources(active, availableSources, metric) {
   $("refresh").setAttribute("aria-busy", String(busy));
   $("refresh").setAttribute("aria-disabled", String(busy));
   if (busy) $("refresh").classList.add("spinning");
+  scheduleScrollIndicator();
 }
 
 // Stop the refresh icon only at the end of a full turn, so quick refreshes still show one.
@@ -363,10 +366,10 @@ function emptyMessage(active, series) {
 
 let outlookSignature = "";
 function renderOutlook() {
-  const { times, series, metric, timezone } = view;
+  const { times, series, metric, unit, timezone } = view;
   // Most renders (other sources responding, a new hour selected) leave the table unchanged.
-  const signature = JSON.stringify([metric, timezone, times,
-    series.map(({ id, name, values }) => [id, name, values.map((info) => info && [info.label, info.icon])])]);
+  const signature = `${metric}|${unit}|${timezone}|${times[0] ?? ""}:${times.length}|` +
+    series.map(({ id }) => `${id}:${state.results.get(id)?.version ?? 0}`).join(",");
   if (signature === outlookSignature && $("outlook").firstElementChild) return;
   outlookSignature = signature;
   const table = document.createElement("table");
@@ -674,7 +677,7 @@ async function requestForecast(source, location, signal, fresh = false) {
   if (feed.provider === "brightsky") return fetchBrightSky(location, signal, feed, { fresh });
   if (STATIC_HOSTING) return fetchBrowserForecast(source, location, signal);
   const query = new URLSearchParams({ source, lat: location.latitude, lon: location.longitude });
-  const timeout = withTimeout(signal, 8500);
+  const timeout = withTimeout(signal, 10_000);
   try {
     const response = await fetch(`/api/weather?${query}`, { signal: timeout.signal });
     if (!response.ok) throw new Error("Source unavailable");
@@ -700,7 +703,7 @@ async function fetchForecast(source, location, controller, fresh = false) {
   }
   if (state.pending.get(source) !== controller || controller.signal.aborted) return;
   state.pending.delete(source);
-  state.results.set(source, { ...result, checkedAt: Date.now() });
+  state.results.set(source, { ...result, checkedAt: Date.now(), version: ++resultVersion });
   if (result.status === "unavailable") scheduleRetry(source, location);
   else clearRetry(source);
   announceWhenSettled = true;
@@ -735,7 +738,7 @@ function scheduleRetry(source, location) {
     }
     startForecast(source);
     render();
-  }, RETRY_DELAYS[attempt]);
+  }, Math.round(RETRY_DELAYS[attempt] * (0.75 + Math.random() * 0.25)));
   state.retries.set(source, { attempt, timer });
 }
 

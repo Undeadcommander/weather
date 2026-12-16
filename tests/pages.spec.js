@@ -6,7 +6,6 @@ const START = Date.parse("2026-11-22T17:00:00Z");
 const ORIGIN = "http://127.0.0.1:4191";
 const FILES = new Set([
   "index.html",
-  "theme-init.js",
   "app.js",
   "styles.css",
   "assets/icon.svg",

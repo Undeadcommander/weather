@@ -1,10 +1,28 @@
 import { readJson, reading, validRows } from "./forecast.js";
-import { anySignal, createRequestCache } from "./request-cache.js";
+import { anySignal, createConcurrencyLimiter, createRequestCache } from "./request-cache.js";
 import { HOUR } from "./weather.js";
 
 export const OPEN_METEO_ORIGIN = "https://api.open-meteo.com";
 const forecasts = createRequestCache({ capacity: 64 });
+const limitOpenMeteo = createConcurrencyLimiter(6);
 const FORECAST_TTL = 5 * 60_000;
+const REQUEST_TIMEOUT = 10_000;
+const TOTAL_DEADLINE = 30_000;
+
+function sleepAbortable(ms, signal) {
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 function rateLimitDelay(retryAfter) {
   if (!retryAfter) return 750 + Math.random() * 500;
@@ -62,44 +80,51 @@ export async function fetchOpenMeteo({ latitude, longitude }, signal, source = {
     temperature_unit: "celsius", wind_speed_unit: "kmh",
     hourly: "temperature_2m,precipitation_probability,snowfall,wind_speed_10m,relative_humidity_2m,weather_code,is_day",
   });
-  return forecasts(`${source.id}|${url.href}`, async (shared) => {
-    function request() {
-      const timeout = AbortSignal.timeout(4500);
-      return fetch(url, {
-        signal: anySignal([shared, timeout]),
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-        redirect: "manual",
-      });
-    }
-    let response = await request();
-    if (response.status === 429) {
-      const delay = rateLimitDelay(response.headers.get("Retry-After"));
-      if (delay <= 2000) {
-        await response.body?.cancel();
-        await new Promise((resolve) => setTimeout(resolve, delay));
-        shared.throwIfAborted();
-        response = await request();
+  return forecasts(`${source.id}|${url.href}`, (shared) => {
+    const deadlineAt = performance.now() + TOTAL_DEADLINE;
+    const queuedSignal = anySignal([shared, AbortSignal.timeout(TOTAL_DEADLINE)]);
+    return limitOpenMeteo(async () => {
+      // Start the per-attempt timeout only when dispatched, bounded by the overall queue+run deadline.
+      function request() {
+        const remaining = deadlineAt - performance.now();
+        if (remaining <= 0) throw new DOMException("Open-Meteo deadline exceeded", "TimeoutError");
+        const timeout = AbortSignal.timeout(Math.min(REQUEST_TIMEOUT, remaining));
+        return fetch(url, {
+          signal: anySignal([queuedSignal, timeout]),
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          redirect: "manual",
+        });
       }
-    }
-    if (response.status === 400 && source.model && await outsideDomain(response)) {
-      // Regional models answer with an error for places beyond their domain.
+      let response = await request();
+      if (response.status === 429) {
+        const delay = rateLimitDelay(response.headers.get("Retry-After"));
+        if (delay <= 2000 && deadlineAt - performance.now() - delay >= 2500) {
+          await response.body?.cancel();
+          await sleepAbortable(delay, queuedSignal);
+          queuedSignal.throwIfAborted();
+          response = await request();
+        }
+      }
+      if (response.status === 400 && source.model && await outsideDomain(response)) {
+        // Regional models answer with an error for places beyond their domain.
+        return {
+          value: { source: source.id, status: "unsupported", rows: [], retrievedAt: Date.now(), stale: false },
+          expiresAt: Date.now() + FORECAST_TTL,
+        };
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error("Open-Meteo forecast unavailable");
+      }
+      const data = await readJson(response);
+      const retrievedAt = Date.now();
+      const rows = validRows(normalizeOpenMeteo(data), retrievedAt);
+      if (!rows.length) throw new Error("Open-Meteo forecast contains no usable hours");
       return {
-        value: { source: source.id, status: "unsupported", rows: [], retrievedAt: Date.now(), stale: false },
+        value: { source: source.id, status: "ok", rows, retrievedAt, stale: false },
         expiresAt: Date.now() + FORECAST_TTL,
       };
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error("Open-Meteo forecast unavailable");
-    }
-    const data = await readJson(response);
-    const retrievedAt = Date.now();
-    const rows = validRows(normalizeOpenMeteo(data), retrievedAt);
-    if (!rows.length) throw new Error("Open-Meteo forecast contains no usable hours");
-    return {
-      value: { source: source.id, status: "ok", rows, retrievedAt, stale: false },
-      expiresAt: Date.now() + FORECAST_TTL,
-    };
+    }, { signal: queuedSignal, priority: !source.model });
   }, { signal, fresh });
 }

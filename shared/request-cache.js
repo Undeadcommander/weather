@@ -23,6 +23,49 @@ export function anySignal(signals) {
   return controller.signal;
 }
 
+export function createConcurrencyLimiter(limit) {
+  let active = 0;
+  const queue = [];
+
+  function drain() {
+    while (active < limit && queue.length) {
+      const next = queue.shift();
+      next();
+    }
+  }
+
+  return function schedule(task, { signal, priority = false } = {}) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    const run = () => {
+      active++;
+      return Promise.resolve().then(task).finally(() => {
+        active--;
+        drain();
+      });
+    };
+    if (active < limit) return run();
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        const index = queue.indexOf(entry);
+        if (index >= 0) queue.splice(index, 1);
+        reject(signal.reason);
+      };
+      const entry = () => {
+        signal?.removeEventListener("abort", onAbort);
+        if (signal?.aborted) {
+          reject(signal.reason);
+          drain();
+          return;
+        }
+        run().then(resolve, reject);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (priority) queue.unshift(entry);
+      else queue.push(entry);
+    });
+  };
+}
+
 export function createRequestCache({ capacity = 64 } = {}) {
   const entries = new Map();
   const inFlight = new Map();

@@ -6,7 +6,6 @@ import { build } from "esbuild";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const staticBuild = process.argv.includes("--pages");
 const files = [
-  ["/theme-init.js", "web/theme-init.js", "text/javascript; charset=utf-8", true],
   ["/app.js", "web/app.js", "text/javascript; charset=utf-8", true],
   ["/styles.css", "web/styles.css", "text/css; charset=utf-8", true],
   ["/assets/icon.svg", "assets/icon.svg", "image/svg+xml"],
@@ -20,19 +19,38 @@ function packageAsset(content, type) {
   return { type, etag, data: Buffer.from(content).toString("base64") };
 }
 
-const assets = await Promise.all(files.map(async ([route, file, type, bundle]) => {
-  const content = bundle
-    ? (await build({ absWorkingDir: root, entryPoints: [file], bundle: true, minify: true, external: ["/assets/*", "./assets/*"], define: { __SKYLENS_STATIC__: String(staticBuild) }, format: "esm", write: false }))
-      .outputFiles[0].contents
-    : await readFile(new URL(`../${file}`, import.meta.url));
-  return [route, packageAsset(content, type)];
-}));
+const [assets, themeInitResult] = await Promise.all([
+  Promise.all(files.map(async ([route, file, type, bundle]) => {
+    const content = bundle
+      ? (await build({ absWorkingDir: root, entryPoints: [file], bundle: true, minify: true, external: ["/assets/*", "./assets/*"], define: { __SKYLENS_STATIC__: String(staticBuild) }, format: "esm", write: false }))
+        .outputFiles[0].contents
+      : await readFile(new URL(`../${file}`, import.meta.url));
+    return [route, packageAsset(content, type)];
+  })),
+  build({ absWorkingDir: root, entryPoints: ["web/theme-init.js"], bundle: true, minify: true, format: "iife", write: false }),
+]);
 
+const themeScript = new TextDecoder().decode(themeInitResult.outputFiles[0].contents).trim();
+if (!themeScript || /<\/script/i.test(themeScript)) {
+  throw new Error("theme-init.js output is empty or unsafe to inline");
+}
+const themeScriptHash = `'sha256-${createHash("sha256").update(themeScript).digest("base64")}'`;
+
+const themeTag = '<script src="/theme-init.js"></script>';
 let markup = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+if (!markup.includes(themeTag)) {
+  throw new Error(`Expected ${themeTag} in web/index.html`);
+}
 for (const [route, { etag }] of assets) {
-  if (route === "/app.js" || route === "/styles.css" || route === "/theme-init.js") {
+  if (route === "/app.js" || route === "/styles.css") {
     markup = markup.replace(`"${route}"`, `"${route}?v=${etag.slice(1, -1)}"`);
   }
+}
+if (staticBuild) {
+  markup = markup.replaceAll('href="/', 'href="./').replaceAll('src="/', 'src="./');
+  markup = markup.replace('<script src="./theme-init.js"></script>', () => `<script>${themeScript}</script>`);
+} else {
+  markup = markup.replace(themeTag, () => `<script>${themeScript}</script>`);
 }
 assets.push(["/", packageAsset(markup, "text/html; charset=utf-8")]);
 
@@ -41,9 +59,7 @@ if (staticBuild) {
   for (const [route, asset] of assets) {
     const destination = new URL(route === "/" ? "index.html" : route.slice(1), directory);
     await mkdir(new URL(".", destination), { recursive: true });
-    const content = route === "/"
-      ? markup.replaceAll('href="/', 'href="./').replaceAll('src="/', 'src="./')
-      : Buffer.from(asset.data, "base64");
+    const content = route === "/" ? markup : Buffer.from(asset.data, "base64");
     await writeFile(destination, content);
   }
   await writeFile(new URL(".nojekyll", directory), "");
@@ -69,7 +85,7 @@ await build({
         let bytes;
         return [path, { type, etag, body: () => bytes ??= decode(data) }];
       }));
-      const app = createApp({ assets });
+      const app = createApp({ assets, scriptHashes: ${JSON.stringify([themeScriptHash])} });
       export default {
         fetch(request, env) {
           return app(request, {
