@@ -64,6 +64,8 @@ if (staticBuild) {
     await writeFile(destination, content);
   }
   await writeFile(new URL(".nojekyll", directory), "");
+  // Names the commit this build came from, so anyone can check what the live site is running.
+  await writeFile(new URL("version.json", directory), `${JSON.stringify({ commit: process.env.GITHUB_SHA || "local" })}\n`);
   console.log("Built GitHub Pages site in dist/pages");
   process.exit(0);
 }
