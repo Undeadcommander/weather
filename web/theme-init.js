@@ -1,14 +1,15 @@
 (() => {
   // Each theme belongs to a light or dark mode. The default theme of a mode needs no data-palette.
+  // bar is the top of the header, which phone browsers continue in their own toolbar.
   const THEMES = {
-    light: { mode: "light", label: "Daylight", color: "#f6f7fb", surface: "#fff", accent: "#6046cd" },
-    sand: { mode: "light", label: "Sand", color: "#f8f3ea", surface: "#fffdf8", accent: "#b4501e" },
-    mist: { mode: "light", label: "Mist", color: "#eef5f7", surface: "#fff", accent: "#0b6f84" },
-    dark: { mode: "dark", label: "Dusk", color: "#121019", surface: "#1c1926", accent: "#aa90ff" },
-    midnight: { mode: "dark", label: "Midnight", color: "#0a1020", surface: "#121a2e", accent: "#6fa8ff" },
-    forest: { mode: "dark", label: "Forest", color: "#0c1510", surface: "#14201a", accent: "#5fd49a" },
+    coast: { mode: "light", label: "Clear Coast", bar: "#0b4a9c", page: "#f0f8fb", surface: "#fff", accent: "#c2410c" },
+    snow: { mode: "light", label: "First Snow", bar: "#d5e0e8", page: "#f5f8fa", surface: "#fff", accent: "#b3283f" },
+    golden: { mode: "light", label: "Golden Hour", bar: "#ffc98f", page: "#fff8f1", surface: "#fffefc", accent: "#8f2f63" },
+    aurora: { mode: "dark", label: "Northern Lights", bar: "#061529", page: "#081222", surface: "#101e35", accent: "#ffc46b" },
+    storm: { mode: "dark", label: "Thunderstorm", bar: "#15181e", page: "#121418", surface: "#1c1f25", accent: "#ffd23f" },
+    moon: { mode: "dark", label: "Full Moon", bar: "#000", page: "#000", surface: "#0f1012", accent: "#c7d3e6" },
   };
-  const DEFAULTS = { light: "light", dark: "dark" };
+  const DEFAULTS = { light: "coast", dark: "aurora" };
   const root = document.documentElement;
   const read = key => { try { return localStorage.getItem(key); } catch { return null; } };
 
@@ -31,10 +32,22 @@
     root.dataset.theme = mode;
     if (id === DEFAULTS[mode]) delete root.dataset.palette;
     else root.dataset.palette = id;
-    document.querySelector('meta[name="theme-color"]').content = THEMES[id].color;
+    document.querySelector('meta[name="theme-color"]').content = THEMES[id].bar;
     return id;
   }
 
   window.skylensTheme = { THEMES, load, apply };
   apply(load());
+
+  // The font and the header picture would take most of a very slow connection from the script, so there
+  // they wait until the weather shows (app.js removes the mark). Everywhere else the font starts now.
+  // Safari and Firefox don't report the connection, and count as fast.
+  // Browsers name a connection by its delay alone, so its speed (in Mbps) counts as well.
+  const { effectiveType, downlink } = navigator.connection ?? {};
+  if (/2g$/.test(effectiveType) || downlink < .25) root.dataset.slow = "";
+  else {
+    document.head.append(Object.assign(document.createElement("link"), {
+      rel: "preload", href: "./assets/dm-sans.woff2", as: "font", type: "font/woff2", crossOrigin: "anonymous",
+    }));
+  }
 })();

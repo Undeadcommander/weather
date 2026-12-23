@@ -9,7 +9,7 @@ const files = [
   ["/app.js", "web/app.js", "text/javascript; charset=utf-8", true],
   ["/styles.css", "web/styles.css", "text/css; charset=utf-8", true],
   ["/assets/icon.svg", "assets/icon.svg", "image/svg+xml"],
-  ["/assets/clouds.webp", "web/assets/clouds.webp", "image/webp"],
+  ...["coast", "snow", "golden", "aurora", "storm", "moon"].map(id => [`/assets/theme-${id}.svg`, `web/assets/theme-${id}.svg`, "image/svg+xml"]),
   ["/assets/dm-sans.woff2", "web/assets/dm-sans.woff2", "font/woff2"],
   ["/assets/dm-sans-OFL.txt", "web/assets/dm-sans-OFL.txt", "text/plain; charset=utf-8"],
 ];

@@ -114,8 +114,9 @@ export function normalizeNws(data) {
   });
 }
 
-export async function getForecast(source, { latitude, longitude }, { fetcher, now, contact, hourlyUrls }) {
-  const request = upstream(fetcher, AbortSignal.timeout(source === "nws" ? 6500 : 4500), contact);
+// The default timeouts leave the server time to answer with an earlier forecast before the page gives up.
+export async function getForecast(source, { latitude, longitude }, { fetcher, now, contact, hourlyUrls, timeout = source === "nws" ? 6500 : 4500 }) {
+  const request = upstream(fetcher, AbortSignal.timeout(timeout), contact);
   let result;
   let rawRows;
   if (source === "met-norway") {
@@ -306,9 +307,9 @@ function addUnique(target, locations) {
   }
 }
 
-export async function findLocations(query, { fetcher, contact }) {
+export async function findLocations(query, { fetcher, contact, timeout = 3500 }) {
   const trimmed = query.trim();
-  const request = upstream(fetcher, AbortSignal.timeout(3500), contact);
+  const request = upstream(fetcher, AbortSignal.timeout(timeout), contact);
   const parts = trimmed.split(/\s*,\s*/);
   const wholeState = parts.length === 1 ? stateNamed(trimmed) : undefined;
 

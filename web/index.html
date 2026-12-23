@@ -4,7 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Compare hourly weather forecasts from Open-Meteo, MET Norway, and the National Weather Service.">
-  <meta name="theme-color" content="#f6f7fb">
+  <meta name="theme-color" content="#0b4a9c">
+  <!-- The app has its own dark themes, so the Dark Reader extension should leave it alone. -->
+  <meta name="darkreader-lock">
   <!-- Most forecasts come from here: connect while the script downloads. crossorigin matches the credential-free requests. -->
   <link rel="preconnect" href="https://api.open-meteo.com" crossorigin>
   <script src="/theme-init.js"></script>
@@ -12,18 +14,14 @@
   <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/app.js"></script>
-  <link rel="preload" href="/assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
 </head>
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.2"/><path d="m15.2 15.2 4.1 4.1"/></symbol>
     <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M19 10c0 4.7-7 10-7 10S5 14.7 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.2"/></symbol>
     <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5"/><path d="M5.3 9a7.3 7.3 0 0 1 12-2.4L20 11M4 13l2.7 4.4a7.3 7.3 0 0 0 12-2.4"/></symbol>
-    <symbol id="icon-calendar" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="17" rx="3"/><path d="M7.5 2.5v4m9-4v4M3 9.5h18m-13.5 4h2m-2 4h2m3.5-2 1.5 1.5 3-3.5"/></symbol>
     <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.5 1.5m11.2 11.2 1.5 1.5m0-14.2-1.5 1.5M6.4 17.6l-1.5 1.5"/></symbol>
     <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20.5 15A8.7 8.7 0 0 1 9 3.5 8.8 8.8 0 1 0 20.5 15Z"/></symbol>
-    <symbol id="icon-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H16a5 5 0 0 0 5-5c0-3.9-4-7.2-9-7.2Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7.2" r="1"/><circle cx="14.5" cy="7.2" r="1"/></symbol>
-    <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
     <symbol id="icon-cloud" viewBox="0 0 24 24"><path d="M7 18a4 4 0 0 1-.8-7.9 5.7 5.7 0 0 1 10.9 1.1A3.4 3.4 0 1 1 18 18Z"/></symbol>
     <symbol id="icon-partlyCloudy" viewBox="0 0 24 24"><path d="M11.97 9.95A3.6 3.6 0 1 0 8.49 12.6M8.5 3.6V2.2M3.1 9H1.7m2.98-3.82-.99-.99m8.63.99.99-.99M4.68 12.82l-.99.99M13.9 9h1.4M10.7 21.5a3.2 3.2 0 0 1-.64-6.32 4.56 4.56 0 0 1 8.72.88A2.72 2.72 0 1 1 19.5 21.5Z"/></symbol>
     <symbol id="icon-rain" viewBox="0 0 24 24"><path d="M7 14.25a4 4 0 0 1-.8-7.9 5.7 5.7 0 0 1 10.9 1.1A3.4 3.4 0 1 1 18 14.25ZM8.5 17.5l-1 3.5m5-3.5-1 3.5m5-3.5-1 3.5"/></symbol>
@@ -33,178 +31,160 @@
     <symbol id="icon-snow" viewBox="0 0 24 24"><path d="M7 14.25a4 4 0 0 1-.8-7.9 5.7 5.7 0 0 1 10.9 1.1A3.4 3.4 0 1 1 18 14.25Z"/><g fill="currentColor" stroke="none"><circle cx="8.5" cy="17.75" r="1"/><circle cx="12.5" cy="17.75" r="1"/><circle cx="16.5" cy="17.75" r="1"/><circle cx="10.5" cy="21" r="1"/><circle cx="14.5" cy="21" r="1"/></g></symbol>
     <symbol id="icon-thunder" viewBox="0 0 24 24"><path d="M7 14.25a4 4 0 0 1-.8-7.9 5.7 5.7 0 0 1 10.9 1.1A3.4 3.4 0 1 1 18 14.25ZM13.5 16 11 19.25h3l-2.5 3.5"/></symbol>
     <symbol id="icon-fog" viewBox="0 0 24 24"><path d="M7 14.25a4 4 0 0 1-.8-7.9 5.7 5.7 0 0 1 10.9 1.1A3.4 3.4 0 1 1 18 14.25ZM6.5 17.75h12M8.5 21.25h8"/></symbol>
-    <symbol id="icon-wind" viewBox="0 0 24 24"><path d="M3 8h10a2.5 2.5 0 1 0-2.5-2.7M3 12h15a2.5 2.5 0 1 0-2.5-2.7M3 16h9a2.5 2.5 0 1 1-2.5 2.7"/></symbol>
-    <symbol id="icon-drop" viewBox="0 0 24 24"><path d="M12 3S6 10.1 6 14a6 6 0 0 0 12 0c0-3.9-6-11-6-11Z"/><path d="M9 14.5a3 3 0 0 0 2.5 3"/></symbol>
     <symbol id="icon-star" viewBox="0 0 24 24"><path d="m12 3.2 2.7 5.5 6.1.9-4.4 4.3 1 6L12 17l-5.4 2.9 1-6-4.4-4.3 6.1-.9Z"/></symbol>
-    <symbol id="icon-compare" viewBox="0 0 24 24"><path d="M4 19V5m0 14h16M8 14l4.2-4.3 3.1 2.2L20 6.6m-3.6 0H20v3.6"/></symbol>
-    <symbol id="icon-thermometer" viewBox="0 0 24 24"><path d="M9.5 13.3V6a2.5 2.5 0 0 1 5 0v7.3a4.2 4.2 0 1 1-5 0Z"/><path d="M12 10v6.4"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.4"/><circle cx="8.5" cy="17" r="2.4"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9.5 6 6 6-6"/></symbol>
+    <symbol id="icon-left" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
+    <symbol id="icon-right" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   </svg>
   <a class="skip-link" href="#main">Skip to content</a>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <a class="brand" href="#overview"><img src="/assets/icon.svg" width="36" height="36" alt=""><span>Skylens</span></a>
-      <div class="header-actions">
-        <button id="theme-button" class="icon-button theme-picker" type="button" aria-label="Color theme" title="Color theme"
-          aria-haspopup="menu" aria-expanded="false" aria-controls="theme-popover">
-          <svg class="icon" aria-hidden="true"><use href="#icon-palette"/></svg>
+  <header id="overview" class="band">
+    <div class="page">
+      <h1 id="page-title" class="sr-only">Weather</h1>
+      <div class="bar">
+        <a class="brand" href="#overview" aria-label="Skylens">
+          <svg width="34" height="34" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="13"/><path d="M12 27.5h22a4 4 0 1 0-3.9-4.9m-18 10h14.4a3 3 0 1 1-2.8 4.1M12 22.3h9.2a4.6 4.6 0 1 0-4.4-6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.6"/></svg>
+          <span>Skylens</span>
+        </a>
+        <button id="place-button" class="place-button" type="button" aria-expanded="false" aria-controls="place-panel">
+          <svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg>
+          <span class="place-name"><span id="place-name"></span><span id="place-region" class="place-region"></span></span>
+          <svg class="icon" aria-hidden="true"><use href="#icon-down"/></svg>
         </button>
-        <div id="theme-popover" class="theme-popover" role="menu" aria-label="Color theme" hidden></div>
-        <button id="theme-toggle" class="icon-button theme-toggle" type="button" aria-label="Dark mode" aria-pressed="false" title="Dark mode">
-          <svg class="icon" aria-hidden="true"><use href="#icon-moon"/></svg>
-        </button>
-        <div class="segmented units" role="group" aria-label="Units">
-          <button type="button" data-unit="F" aria-label="Fahrenheit and miles per hour" aria-pressed="true">°F</button>
-          <button type="button" data-unit="C" aria-label="Celsius and kilometers per hour" aria-pressed="false">°C</button>
+        <div class="actions">
+          <button id="refresh" class="square" type="button" aria-label="Refresh forecasts" title="Refresh forecasts"><svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg></button>
+          <button id="settings-button" class="square" type="button" aria-label="Settings" title="Settings" aria-expanded="false" aria-controls="settings-panel"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></button>
         </div>
+
+        <div id="place-panel" class="popover place-panel" role="group" aria-label="Choose a place" hidden>
+          <form id="location-form" role="search">
+            <div class="field">
+              <svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
+              <input id="location-query" name="q" type="search" placeholder="City or state" aria-label="Search for a city or state"
+                role="combobox" aria-autocomplete="list" aria-controls="location-options" aria-expanded="false"
+                maxlength="80" autocomplete="off" spellcheck="false" enterkeyhint="search">
+            </div>
+            <div id="location-popover" hidden>
+              <ul id="location-options" role="listbox" aria-label="Matching places"></ul>
+              <p id="location-message" class="panel-note" role="status"></p>
+            </div>
+          </form>
+          <button id="detect-location" class="panel-option" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg>Use my location</button>
+          <p id="geo-status" class="panel-note" role="status"></p>
+        </div>
+
+        <div id="settings-panel" class="popover settings-panel" role="group" aria-label="Settings" hidden>
+          <div class="panel-title">
+            <h2>Settings</h2>
+            <button class="square" type="button" data-close aria-label="Close settings"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+          </div>
+          <div>
+            <h3>Units</h3>
+            <div class="segmented units" role="group" aria-label="Units">
+              <button type="button" data-unit="F" aria-label="Fahrenheit and miles per hour, °F, mph" aria-pressed="true">°F, mph</button>
+              <button type="button" data-unit="C" aria-label="Celsius and kilometers per hour, °C, km/h" aria-pressed="false">°C, km/h</button>
+            </div>
+          </div>
+          <div>
+            <h3>Theme</h3>
+            <div id="themes" class="themes" role="group" aria-label="Theme"></div>
+          </div>
+          <p class="hint">At the top of the page, temperature is the average of your sources. Rain, wind and humidity are the middle values.</p>
+          <p class="hint">Your settings and last forecast stay in this browser. No account, no tracking.</p>
+        </div>
+      </div>
+      <div id="now" class="now">
+        <span id="now-temperature" class="now-temperature"></span>
+        <svg id="now-icon" class="icon now-icon" aria-hidden="true"><use href="#icon-cloud"/></svg>
+        <p class="now-sky"><strong id="now-condition">Loading forecast</strong><span id="now-note">Sources appear as they answer</span></p>
+        <dl>
+          <div><dt>Rain</dt><dd id="now-rain">—</dd></div>
+          <div><dt>Wind</dt><dd id="now-wind">—</dd></div>
+          <div><dt>Humidity</dt><dd id="now-humidity">—</dd></div>
+        </dl>
       </div>
     </div>
   </header>
 
-  <main id="main" class="page">
-    <div id="overview" class="page-heading">
-      <div>
-        <h1>Weather dashboard</h1>
-        <p>Compare forecasts from multiple sources.</p>
-      </div>
-      <div class="tools">
-        <form id="location-form" class="location-search" role="search">
-          <svg class="icon search-icon" aria-hidden="true"><use href="#icon-search"/></svg>
-          <input id="location-query" name="q" type="search" placeholder="City or state" aria-label="Search for a city or state"
-            role="combobox" aria-autocomplete="list" aria-controls="location-options" aria-expanded="false"
-            maxlength="80" autocomplete="off" spellcheck="false">
-          <div id="location-popover" class="search-popover" hidden>
-            <ul id="location-options" role="listbox" aria-label="Matching places"></ul>
-            <p id="location-message" role="status"></p>
-          </div>
-        </form>
-        <button id="detect-location" type="button" class="icon-button" title="Use my location" aria-label="Use my location"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg></button>
-        <button class="icon-button refresh-button" type="button" id="refresh" aria-label="Refresh forecasts" title="Refresh forecasts">
-          <svg class="icon" aria-hidden="true"><use href="#icon-refresh"/></svg>
-        </button>
-        <p id="geo-status" role="status"></p>
-      </div>
+  <main id="main" class="page main">
+    <div id="day-strip" class="day-strip">
+      <button id="days-back" class="square day-arrow" type="button" aria-label="Earlier days"><svg class="icon" aria-hidden="true"><use href="#icon-left"/></svg></button>
+      <div id="days" class="days" role="group" aria-label="Forecast day"></div>
+      <button id="days-on" class="square day-arrow" type="button" aria-label="Later days"><svg class="icon" aria-hidden="true"><use href="#icon-right"/></svg></button>
     </div>
-    <section class="hero" aria-labelledby="hero-location">
-      <div class="hero-content">
-        <h2 id="hero-location" class="hero-location"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg><span>San Francisco, California</span></h2>
-        <div class="hero-reading">
-          <span id="hero-temperature" class="hero-temperature">—</span>
-          <svg id="hero-icon" class="icon hero-condition-icon" aria-hidden="true"><use href="#icon-cloud"/></svg>
-        </div>
-        <p id="hero-temperature-note" class="hero-temperature-note">Average temperature across reporting sources</p>
-        <div class="hero-caption">
-          <span id="hero-condition">Loading forecast</span>
-          <span id="hero-time"></span>
-        </div>
-      </div>
-      <div class="hero-stats">
-        <p id="hero-stats-label">Median across reporting sources</p>
-        <dl aria-labelledby="hero-stats-label">
-          <div><dt><svg class="icon" aria-hidden="true"><use href="#icon-drop"/></svg>Humidity</dt><dd id="hero-humidity">—</dd></div>
-          <div><dt><svg class="icon" aria-hidden="true"><use href="#icon-wind"/></svg>Wind</dt><dd id="hero-wind">—</dd></div>
-          <div><dt><svg class="icon" aria-hidden="true"><use href="#icon-rain"/></svg>Rain chance</dt><dd id="hero-rain">—</dd></div>
-        </dl>
-      </div>
-    </section>
 
-    <div class="dashboard-grid">
-      <section id="comparison" class="panel comparison" aria-labelledby="comparison-heading">
-        <div class="panel-heading">
-          <div>
-            <h2 id="comparison-heading">Forecast comparison</h2>
-            <p id="comparison-description">Hourly forecasts in local time</p>
+    <div id="compare" class="compare">
+      <section id="comparison" class="card comparison" aria-label="Hour by hour">
+        <div class="comparison-head">
+          <div class="segmented metrics" role="group" aria-label="What to compare">
+            <button type="button" data-metric="temp" aria-pressed="true">Temp</button>
+            <button type="button" data-metric="wind" aria-pressed="false">Wind</button>
+            <button type="button" data-metric="precip" aria-pressed="false">Precipitation</button>
           </div>
+          <button id="sources-pill" class="sources-pill" type="button" data-open-sources aria-haspopup="dialog"><span id="sources-pill-count"></span><svg class="icon" aria-hidden="true"><use href="#icon-down"/></svg></button>
+          <button id="widest" class="widest" type="button" hidden><span id="widest-label"></span><svg class="icon" aria-hidden="true"><use href="#icon-right"/></svg></button>
+          <p id="comparison-note" class="hint comparison-note" hidden></p>
         </div>
-        <div class="segmented metric-picker" role="group" aria-label="Comparison metric">
-          <button type="button" data-metric="temp" aria-pressed="true">Temperature</button>
-          <button type="button" data-metric="rain" aria-pressed="false">Rain</button>
-          <button type="button" data-metric="wind" aria-pressed="false">Wind</button>
-          <button type="button" data-metric="conditions" aria-pressed="false">Conditions</button>
-          <button type="button" id="snow-tab" data-metric="snow" aria-pressed="false" hidden>Snow</button>
+        <div id="chart-loading" class="chart-loading" aria-hidden="true" hidden><i></i><i></i><i></i><i></i><i></i></div>
+        <div id="empty" class="empty" hidden>
+          <strong id="empty-title"></strong>
+          <p id="empty-note"></p>
+          <button id="empty-action" class="primary" type="button"></button>
         </div>
-        <div class="date-row" id="date-row">
-          <div id="dates" class="date-picker" role="group" aria-label="Forecast day"></div>
-          <button id="calendar-trigger" type="button" aria-label="Choose forecast date" aria-expanded="false"
-            aria-controls="forecast-calendar" class="calendar-trigger" title="Choose forecast date">
-            <svg class="icon" aria-hidden="true"><use href="#icon-calendar"/></svg><span id="calendar-selection"></span>
-          </button>
-          <div id="forecast-calendar" class="forecast-calendar" role="group" aria-label="Available forecast dates" hidden></div>
+        <div id="plot" class="plot" tabindex="0" role="group" aria-label="Hourly forecast chart" aria-describedby="hour-help">
+          <canvas id="chart" aria-hidden="true"></canvas>
         </div>
-        <span id="chart-unit" class="chart-unit"></span>
-        <div class="plot-wrap">
-          <div id="outlook" class="outlook" role="region" aria-label="Scrollable hourly outlook" tabindex="0" hidden></div>
-          <div id="plot" class="plot" tabindex="0" role="group" aria-label="Hourly forecast chart"
-            aria-describedby="chart-help">
-            <canvas id="chart" aria-hidden="true"></canvas>
-            <div id="chart-tooltip" class="chart-tooltip" aria-hidden="true" hidden></div>
-            <p id="chart-help" class="sr-only">Use the left and right arrow keys to select an hour. Forecast values are in the details table.</p>
-          </div>
-          <div id="plot-empty" class="plot-empty" hidden>
-            <svg class="icon" aria-hidden="true"><use href="#icon-compare"/></svg>
-            <strong id="empty-title"></strong>
-            <p id="empty-note"></p>
-          </div>
+        <div id="strips" class="strips" tabindex="0" role="group" aria-label="Hourly precipitation for each source" aria-describedby="hour-help" hidden>
+          <div id="lanes" class="lanes"></div>
+          <div id="strip-hours" class="strip-hours" aria-hidden="true"></div>
         </div>
-        <ul id="legend" class="legend" aria-label="Chart legend"></ul>
+        <p id="hour-help" class="sr-only">Use the left and right arrow keys to choose an hour. Every source’s forecast for that hour is in the table.</p>
+        <div id="legend" class="legend" role="group" aria-label="Highlight a source on the chart"></div>
       </section>
 
-      <aside class="sidebar" aria-label="Sources and forecast insights">
-        <div id="insights" class="insights">
-          <section id="difference" class="insight" aria-labelledby="insight-heading">
-            <div class="insight-heading">
-              <span class="insight-icon"><svg class="icon" aria-hidden="true"><use href="#icon-compare"/></svg></span>
-              <h2 id="insight-heading">Greatest difference</h2>
-            </div>
-            <p id="gap-value" class="gap-value">—</p>
-            <div id="gap-note-wrap" class="gap-note-wrap">
-              <p id="gap-note" class="gap-note"></p>
-            </div>
-          </section>
+      <section id="readings" class="card readings" aria-label="Every source at the chosen hour">
+        <div class="readings-head">
+          <button id="hour-back" class="square" type="button" aria-label="Hour before"><svg class="icon" aria-hidden="true"><use href="#icon-left"/></svg></button>
+          <h2 id="hour"></h2>
+          <button id="hour-on" class="square" type="button" aria-label="Hour after"><svg class="icon" aria-hidden="true"><use href="#icon-right"/></svg></button>
         </div>
-
-        <section id="sources" class="panel source-panel" aria-labelledby="source-heading">
-          <div class="panel-heading">
-            <div>
-              <h2 id="source-heading">Sources</h2>
-              <p>Choose what to compare</p>
-            </div>
-            <span id="source-count" class="count-pill"></span>
-          </div>
-          <div class="source-list-wrap">
-            <ul id="source-list" class="source-list" aria-labelledby="source-heading" tabindex="0"></ul>
-            <div id="source-scroll-track" class="source-scroll-track" aria-hidden="true"><div id="source-scroll-thumb" class="source-scroll-thumb"></div></div>
-          </div>
-          <button id="favorites-only" class="favorites-filter" type="button" aria-pressed="false">
-            <svg class="icon" aria-hidden="true"><use href="#icon-star"/></svg> Compare favorites only
-          </button>
-        </section>
-      </aside>
-    </div>
-
-    <section id="details" class="panel details" aria-labelledby="details-heading">
-      <div class="panel-heading">
-        <div><h2 id="details-heading">Forecast details</h2><p id="detail-time">Select an hour on the chart</p></div>
-        <label class="hour-select" for="hours"><span class="sr-only">Forecast hour</span><select id="hours" disabled></select></label>
-      </div>
-      <div id="table-wrap" class="table-wrap" role="region" aria-label="Scrollable forecast table" tabindex="0">
+        <div id="verdict" class="verdict">
+          <p class="verdict-end" data-end><span>Lowest</span><b id="lowest"></b><span id="lowest-source"></span></p>
+          <p class="verdict-main"><strong id="verdict-title"></strong><span id="verdict-note"></span></p>
+          <p class="verdict-end" data-end><span>Highest</span><b id="highest"></b><span id="highest-source"></span></p>
+        </div>
         <table>
-          <caption class="sr-only">Forecast values for the selected local hour</caption>
-          <thead><tr><th scope="col">Source</th><th scope="col">Conditions</th><th scope="col">Temperature</th><th scope="col">Rain chance</th><th scope="col">Wind</th><th scope="col">Humidity</th></tr></thead>
+          <caption class="sr-only">Forecast from each source for the chosen hour</caption>
+          <thead><tr>
+            <th scope="col">Source</th>
+            <th scope="col">Sky</th>
+            <th scope="col">Temp</th>
+            <th scope="col">Rain <i>%</i></th>
+            <th scope="col">Wind <i id="wind-unit"></i></th>
+            <th scope="col"><span class="wide">Humidity</span><span class="narrow">Hum.</span> <i>%</i></th>
+          </tr></thead>
           <tbody id="detail-rows"></tbody>
         </table>
-      </div>
-      <p id="details-empty" class="details-empty" hidden>No forecast values are available for this view.</p>
-      <p class="table-note">The overview uses the median of available forecasts. Rain chance applies to the hour beginning at the selected time. Skylens uses the midpoint when the National Weather Service gives a wind range.</p>
-    </section>
+        <button class="sources-button" type="button" data-open-sources aria-haspopup="dialog"><span>Choose sources</span><span id="sources-on" class="sources-on"></span></button>
+      </section>
+    </div>
 
-    <footer class="footer">
-      <span>Forecast data</span>
-      <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>
-      <a href="https://www.met.no/en" target="_blank" rel="noopener noreferrer">MET Norway</a>
-      <a href="https://www.weather.gov/" target="_blank" rel="noopener noreferrer">National Weather Service</a>
-      <a href="https://brightsky.dev/" target="_blank" rel="noopener noreferrer">Bright Sky (DWD)</a>
-    </footer>
+    <footer class="footer">Forecasts from <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>, <a href="https://www.met.no/en" target="_blank" rel="noopener noreferrer">MET Norway</a>, the <a href="https://www.weather.gov/" target="_blank" rel="noopener noreferrer">National Weather Service</a> and <a href="https://brightsky.dev/" target="_blank" rel="noopener noreferrer">Bright Sky (DWD)</a></footer>
     <p id="announcement" class="sr-only" role="status"></p>
   </main>
+
+  <dialog id="sources" class="sources" aria-labelledby="sources-heading">
+    <div class="sources-head">
+      <h2 id="sources-heading" tabindex="-1">Sources</h2>
+      <label class="field"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="source-query" type="search" aria-label="Search sources" autocomplete="off" spellcheck="false"></label>
+      <button id="include-all" class="include-all" type="button"></button>
+      <label class="favorites-only"><span>Compare favorites only</span><span class="switch"><input id="favorites-only" type="checkbox" role="switch"><span class="track"></span></span></label>
+      <button class="square" type="button" data-close aria-label="Close sources"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+    </div>
+    <div id="source-list" class="source-list" tabindex="0" role="region" aria-label="All sources">
+      <p id="no-source" class="hint no-source" hidden>No source matches that search.</p>
+    </div>
+  </dialog>
 </body>
 </html>

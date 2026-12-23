@@ -10,20 +10,20 @@ Many weather apps show a single forecast. Skylens puts forecasts from many weath
 
 Free, no sign-up, nothing to install.
 
-![Skylens in light mode comparing hourly temperature forecasts from five sources.](docs/dashboard-overview.jpg)
+![Skylens in light mode comparing three sources' temperature forecasts for one day.](docs/dashboard-overview.jpg)
 
-*Tomorrow's temperature from five sources: the three selected by default plus two added.*
+*Christmas morning in Boston, with three sources 7° apart at 7 AM.*
 
 ## What you can do
 
-- **Compare hour by hour:** View temperature, rain chance, wind, and sky conditions—plus snow when a source forecasts it—in local time for up to 16 days.
-- **See where forecasts disagree:** Skylens highlights the biggest gap between sources (the **Greatest difference** card) for temperature, rain chance, and wind at any hour.
-- **Choose what you compare:** Three sources are on by default. Add 30+ more, mark favorites, search any city, or use your device's location.
-- **Make it yours:** Switch between `°F`/`mph` and `°C`/`km/h`, pick light or dark mode with a choice of color themes, and use it with a keyboard or screen reader.
+- **Compare hour by hour:** View temperature, wind, and precipitation, with rain and snow together, in local time for up to 16 days.
+- **See where forecasts disagree:** Each day shows its high, low, and how far apart the sources get. One tap jumps to the hour they disagree most.
+- **Choose what you compare:** Three sources are on by default. Add 30+ more one at a time or turn on every source in your area at once, mark favorites, search any city, or use your device's location.
+- **Make it yours:** Switch between `°F`/`mph` and `°C`/`km/h`, pick one of six weather themes, from Clear Coast to Full Moon, and use it with a keyboard or screen reader.
 
-![Skylens in dark mode showing the hourly conditions table across three sources.](docs/conditions-dark.jpg)
+![Skylens in dark mode showing rain through the day as a bar for each of three sources.](docs/conditions-dark.jpg)
 
-*Dark mode, comparing hourly sky conditions across the three default sources.*
+*The same day's rain in the Full Moon theme, one bar per source.*
 
 ## Forecast sources
 
@@ -35,7 +35,7 @@ Skylens compares three sources by default:
 | [MET Norway](https://www.met.no/en) | Worldwide, from the Norwegian Meteorological Institute |
 | [National Weather Service](https://www.weather.gov/) | United States and its territories |
 
-You can add 30+ more in the app. Regional sources show *Outside coverage* outside their region, and a value a source doesn't publish appears as a dash (—).
+You can add 30+ more in the app. Regional sources show *Not covered here* outside their region, and a value a source doesn't publish appears as a dash (—).
 
 ## Privacy
 

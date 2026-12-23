@@ -46,7 +46,7 @@ export function unpackForecasts(saved, location, now) {
   return results;
 }
 
-function ageLabel(age) {
+export function ageLabel(age) {
   const minutes = Math.round(age / 60_000);
   return minutes < 60 ? `${minutes} min ago` : `${Math.round(minutes / 60)} hr ago`;
 }
@@ -58,5 +58,5 @@ export function savedNote(shown, updating, now) {
   if (!old.length) return null;
   const age = ageLabel(now - Math.min(...old.map(({ retrievedAt }) => retrievedAt)));
   const subject = old.length === shown.length ? `Saved ${age}` : `Some saved ${age}`;
-  return `${subject} · ${updating ? "updating…" : "couldn’t update"}`;
+  return `${subject}, ${updating ? "updating…" : "couldn’t update"}`;
 }

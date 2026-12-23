@@ -34,6 +34,17 @@ function rateLimitDelay(retryAfter) {
   return Math.max(0, Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now());
 }
 
+// Open-Meteo says how long an hourly or daily limit still lasts. Asking again before then can't help.
+function limitError(response) {
+  const error = new Error("Open-Meteo limit reached");
+  const delay = rateLimitDelay(response.headers.get("Retry-After"));
+  if (delay > 2000 && delay < 25 * HOUR) {
+    error.retryAt = Date.now() + delay;
+    error.daily = response.headers.get("X-RateLimit-Window") === "86400";
+  }
+  return error;
+}
+
 async function outsideDomain(response) {
   try {
     return (await readJson(response))?.reason === "No data is available for this location";
@@ -119,7 +130,7 @@ export async function fetchOpenMeteo({ latitude, longitude }, signal, source = {
       }
       if (!response.ok) {
         await response.body?.cancel();
-        throw new Error("Open-Meteo forecast unavailable");
+        throw response.status === 429 ? limitError(response) : new Error("Open-Meteo forecast unavailable");
       }
       const data = await readJson(response);
       const retrievedAt = Date.now();

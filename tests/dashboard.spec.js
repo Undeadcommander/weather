@@ -98,9 +98,36 @@ async function mockDashboard(page, { forecast, cities, fixedTime = true } = {}) 
   return requests;
 }
 
-async function initialForecast(page) {
-  await expect(page.locator("#source-count")).toHaveText("3 reporting");
+// Sources with a value for the shown day and metric, fresh or saved.
+async function expectReporting(page, count) {
+  await expect(page.locator('#detail-rows tr:is([data-status="ok"], [data-status="stale"])')).toHaveCount(count);
 }
+const initialForecast = (page) => expectReporting(page, 3);
+
+const panel = (page) => page.getByRole("dialog", { name: "Sources" });
+async function openSources(page) {
+  if (!await panel(page).isVisible()) await page.locator("[data-open-sources]:visible").first().click();
+  return panel(page);
+}
+const closeSources = (page) => page.getByRole("button", { name: "Close sources" }).click();
+async function toggleSource(page, name, on) {
+  const dialog = await openSources(page);
+  await dialog.getByRole("switch", { name: `Compare ${name}`, exact: true }).setChecked(on);
+  await closeSources(page);
+}
+const card = (page, id) => page.locator(`#source-list [data-source="${id}"]`);
+const readingRow = (page, id) => page.locator(`#detail-rows [data-source="${id}"]`);
+const placeSearch = (page) => page.getByRole("combobox", { name: "Search for a city" });
+async function openPlace(page) {
+  if (!await page.locator("#place-panel").isVisible()) await page.locator("#place-button").click();
+  return placeSearch(page);
+}
+async function openSettings(page) {
+  if (!await page.locator("#settings-panel").isVisible()) await page.getByRole("button", { name: "Settings", exact: true }).click();
+  return page.locator("#settings-panel");
+}
+const metric = (page, name) => page.getByRole("button", { name, exact: true });
+const hourAt = (box, hour) => ({ x: 42 + (box.width - 48) * hour / 23, y: 120 });
 
 test("compares individual models in the Worker build and preserves model choices", async ({ page }) => {
   let gemRequests = 0;
@@ -111,77 +138,88 @@ test("compares individual models in the Worker build and preserves model choices
   } });
   await initialForecast(page);
   const models = SOURCES.filter(({ model, provider }) => model || provider);
-  for (const { name } of models) await page.getByRole("switch", { name: `Compare ${name}`, exact: true }).check();
-  await expect(page.locator("#source-count")).toHaveText(`${SOURCES.length} reporting`);
+  const dialog = await openSources(page);
+  for (const { name } of models) await dialog.getByRole("switch", { name: `Compare ${name}`, exact: true }).check();
+  await expectReporting(page, SOURCES.length);
   expect(gemRequests).toBe(2);
-  await expect(page.locator("#legend li")).toHaveCount(SOURCES.length);
-  await expect(page.locator("#details tbody tr")).toHaveCount(SOURCES.length);
+  await closeSources(page);
+  await expect(page.locator("#sources-on")).toHaveText(`${SOURCES.length} of ${SOURCES.length} on`);
   for (const { id } of models) {
     expect(requests.some(({ source }) => source === id)).toBe(true);
-    await expect(page.locator(`#details tbody tr[data-source="${id}"]`)).toContainText("57°F");
+    await expect(readingRow(page, id)).toContainText("57°");
   }
+  // Every line can be told apart by color and dash, up to the 32 combinations there are.
+  const keys = await page.locator("#detail-rows .line-key").evaluateAll((nodes) => nodes.map((node) =>
+    `${node.dataset.line}/${node.firstElementChild.getAttribute("stroke-dasharray")}`));
+  expect(new Set(keys).size).toBe(32);
+  // The long table must not stretch the chart with it.
+  expect((await page.locator("#comparison").boundingBox()).height).toBeLessThanOrEqual(900);
   await page.reload();
-  await expect(page.locator("#source-count")).toHaveText(`${SOURCES.length} reporting`);
-  for (const { name } of models) await expect(page.getByRole("switch", { name: `Compare ${name}`, exact: true })).toBeChecked();
+  await expectReporting(page, SOURCES.length);
+  await openSources(page);
+  for (const { name } of models) await expect(dialog.getByRole("switch", { name: `Compare ${name}`, exact: true })).toBeChecked();
 });
 
-for (const width of [1440, 900, 320]) {
-  test(`scrollable sources list and Conditions stay within an independent comparison panel at ${width}px`, async ({ page }) => {
+for (const width of [1440, 1024, 900, 320]) {
+  test(`eight sources, Sky and the sources panel fit at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await mockDashboard(page);
     await initialForecast(page);
-    const cards = page.locator("#source-list .source-card:visible");
-    const sourceList = page.locator("#source-list");
-    await expect(cards).toHaveCount(SOURCES.length);
-    await expect(cards.first().locator(".source-name")).toHaveText("National Weather Service");
-    const comparison = page.locator(".comparison");
-    const plot = page.locator(".plot-wrap");
-    const size = locator => locator.evaluate(element => ({ width: element.clientWidth, height: element.clientHeight }));
-    const initialPanel = await size(comparison);
-    const initialPlot = await size(plot);
-    const difference = await page.locator("#difference").boundingBox();
-    const insights = await page.locator("#insights").boundingBox();
-    expect(difference.width).toBeCloseTo(insights.width, 0);
-    if (width > 770) {
-      const comparisonBox = await comparison.boundingBox();
-      const differenceBox = await page.locator("#difference").boundingBox();
-      expect(differenceBox.y).toBe(comparisonBox.y);
-      expect(differenceBox.x).toBeGreaterThan(comparisonBox.x + comparisonBox.width);
+    const dialog = await openSources(page);
+    for (const name of ["ECMWF IFS", "NOAA GFS", "DWD ICON", "Canada GEM", "DWD MOSMIX"]) {
+      await dialog.getByRole("switch", { name: `Compare ${name}`, exact: true }).check();
     }
-    await expect(sourceList).toHaveAttribute("tabindex", "0");
-    expect(await sourceList.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
-    await expect(sourceList).toHaveClass(/\bhas-overflow\b/);
-    await expect(page.locator("#source-scroll-track")).toHaveCSS("opacity", "1");
-    await expect.poll(() => page.locator("#source-scroll-thumb").evaluate(el => parseFloat(el.style.height))).toBeGreaterThan(0);
-    await sourceList.focus();
-    await page.keyboard.press("ArrowDown");
-    await expect.poll(() => sourceList.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
-    expect(await size(comparison)).toEqual(initialPanel);
-    expect(await size(plot)).toEqual(initialPlot);
-    await page.getByRole("switch", { name: "Compare ECMWF IFS", exact: true }).check();
-    await expect(page.locator("#source-count")).toHaveText("4 reporting");
-
-    await page.getByRole("button", { name: "Conditions", exact: true }).click();
-    await expect(page.locator("#difference")).toBeHidden();
-    const outlook = page.getByRole("region", { name: "Scrollable hourly outlook" });
-    await expect(outlook).toBeVisible();
-    expect(await size(plot)).toEqual(initialPlot);
-    expect((await size(outlook)).height).toBe(initialPlot.height);
-    expect(await outlook.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
-    await outlook.focus();
-    await page.keyboard.press("ArrowDown");
-    await expect.poll(() => outlook.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
-    if (width === 320) {
-      await page.keyboard.press("ArrowRight");
-      await expect.poll(() => outlook.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+    await expectReporting(page, 8);
+    const list = page.locator("#source-list");
+    expect(await list.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    if (width < 1440) {
+      await list.focus();
+      await page.keyboard.press("ArrowDown");
+      await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
     }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+    await closeSources(page);
+    for (const name of ["Temp", "Precipitation"]) {
+      await metric(page, name).click();
+      const size = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight]);
+      expect(size[0]).toBe(width);
+      if (width === 1440) expect(size[1], name).toBe(900);
+    }
+    const [chart, readings] = await Promise.all(["#comparison", "#readings"].map((id) => page.locator(id).boundingBox()));
+    if (width > 980) {
+      expect(readings.y).toBe(chart.y);
+      expect(readings.x).toBeGreaterThan(chart.x + chart.width);
+    } else {
+      expect(readings.y).toBeGreaterThan(chart.y + chart.height);
+    }
   });
 }
 
-test("starts the forecast difference at the current hour and follows chart hover and selection", async ({ page }) => {
+test("the sources panel searches, groups by region, and says what a group doesn't cover", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  const dialog = await openSources(page);
+  await expect(dialog.getByRole("heading", { level: 3 })).toHaveText(["North America", "Worldwide", "Europe", "Japan"]);
+  const europe = page.locator('.source-group[data-region="europe"]');
+  await expect(europe).toContainText("Doesn’t cover San Francisco");
+  await expect(page.locator('.source-group[data-region="north-america"] .source-group-head')).toHaveText("North America");
+  const search = dialog.getByRole("searchbox", { name: "Search sources" });
+  await search.fill("meteo-france hd");
+  await expect(dialog.locator(".source:visible")).toHaveCount(1);
+  await expect(dialog.locator(".source:visible")).toContainText("Météo-France AROME HD");
+  await search.fill("nothing like this");
+  await expect(dialog.getByText("No source matches that search.")).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  await expect(dialog.locator(".source:visible")).toHaveCount(SOURCES.length);
+  await search.press("Escape");
+  await expect(dialog).toBeHidden();
+  await openSources(page);
+  await page.mouse.click(5, 5);
+  await expect(dialog).toBeHidden();
+});
+
+test("starts at the current hour, and the readings follow chart hover and selection", async ({ page }) => {
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
   await mockDashboard(page, { forecast: async (route, source) => {
     if (source !== "open-meteo") return false;
@@ -195,232 +233,415 @@ test("starts the forecast difference at the current hour and follows chart hover
   } });
   await initialForecast(page);
 
-  await expect(page.getByRole("heading", { name: "San Francisco, California" })).toBeVisible();
-  await expect(page.locator("#hero-temperature")).toHaveText("54°F");
-  await expect(page.locator("#hero-humidity")).toHaveText("80%");
-  await expect(page.locator("#hero-temperature-note")).toHaveText("Average temperature across reporting sources");
-  await expect(page.locator(".hero-stats").getByText("Median across reporting sources")).toBeVisible();
-  await expect(page.locator("#hero-condition")).toHaveText("Cloudy");
-  await expect(page.locator("#plot")).toBeVisible();
-  await expect(page.locator("#legend li")).toHaveCount(3);
-  await expect(page.locator("#gap-value")).toHaveText("3°F");
-  await expect(page.locator("#gap-note")).toContainText("At 9 AM");
-  await expect(page.locator("#detail-time")).toContainText("9 AM PST");
+  await expect(page.getByRole("heading", { name: "Weather for San Francisco, California" })).toBeAttached();
+  await expect(page.locator("#place-button")).toHaveText(/San Francisco, California/);
+  await expect(page.locator("#now-temperature")).toHaveText("54°");
+  await expect(page.locator("#now-humidity")).toHaveText("80%");
+  await expect(page.locator("#now-rain")).toHaveText("5%");
+  await expect(page.locator("#now-condition")).toHaveText("Cloudy");
+  await expect(page.locator("#now-note")).toHaveText("This hour, across your sources");
+  const hour = page.locator("#hour");
+  const verdict = page.locator("#verdict");
+  await expect(hour).toHaveText("Sun, Nov 22, 9 AM PST");
+  await expect(verdict).toContainText("3°apart");
 
   const canvas = page.locator("#chart");
-  const { width } = await canvas.boundingBox();
-  await expect(page.locator("#hours option")).toHaveCount(24);
-  await expect(page.locator("#hours option").first()).toHaveText("12 AM PST");
-  await expect(page.locator("#hours option").last()).toHaveText("11 PM PST");
-  await page.locator("#plot").press("Home");
-  await expect(page.locator("#detail-time")).toContainText("12 AM PST");
-  await expect(page.locator("#hero-temperature")).toHaveText("54°F");
-  await expect(page.locator("#hero-time")).toContainText("12 AM");
-  await expect(page.locator('#detail-rows [data-source="open-meteo"]')).toContainText("54°F");
-  await page.getByRole("combobox", { name: "Forecast hour" }).selectOption(String(START));
-  const shading = () => canvas.evaluate(element => {
+  const box = await canvas.boundingBox();
+  const shading = () => canvas.evaluate((element) => {
     const context = element.getContext("2d");
     const scale = element.width / element.clientWidth;
-    return [8.5, 9.5].map(hour => context.getImageData(
-      Math.round((42 + (element.clientWidth - 58) * hour / 23) * scale), Math.round(17 * scale), 1, 1,
+    return [8.5, 9.5].map((at) => context.getImageData(
+      Math.round((42 + (element.clientWidth - 48) * at / 23) * scale), Math.round(30 * scale), 1, 1,
     ).data[3]);
   });
-  for (const theme of ["light", "dark"]) {
-    if (theme === "dark") await page.getByRole("button", { name: "Dark mode", exact: true }).click();
+  for (const theme of ["Clear Coast", "Northern Lights"]) {
+    await chooseTheme(page, theme);
     const [past, future] = await shading();
     expect(past).toBeGreaterThan(0);
     expect(future).toBe(0);
   }
-  const afternoon = { x: 42 + (width - 58) * 14 / 23, y: 90 };
-  await canvas.hover({ position: afternoon });
-  await expect(page.locator("#gap-value")).toHaveText("14°F");
-  await expect(page.locator("#gap-note")).toContainText("54°F to 68°F");
-  await expect(page.locator("#hero-temperature")).toHaveText("59°F");
-  await expect(page.locator("#hero-time")).toContainText("2 PM");
-  await expect(page.locator("#detail-time")).toContainText("9 AM PST");
-  await page.locator("#comparison-heading").hover();
-  await expect(page.locator("#gap-value")).toHaveText("3°F");
-  await expect(page.locator("#hero-temperature")).toHaveText("54°F");
-  await canvas.hover({ position: { x: 42 + (width - 58) * 12 / 23, y: 90 } });
-  await expect(page.locator("#hero-rain")).toHaveText("45%");
-  await page.locator("#comparison-heading").hover();
-  await expect(page.locator("#hero-rain")).toHaveText("5%");
 
-  await canvas.click({ position: afternoon });
-  await page.locator("#comparison-heading").hover();
-  await expect(page.locator("#gap-value")).toHaveText("14°F");
-  await expect(page.getByRole("button", { name: /^Inspect / })).toHaveCount(0);
-  await expect(page.locator("#detail-time")).toContainText("2 PM PST");
-  await expect(page.locator("#hero-temperature")).toHaveText("59°F");
-  await expect(page.getByRole("row", { name: /National Weather Service/ })).toContainText("68°FHighest");
-  await expect(page.getByRole("row", { name: /Open-Meteo/ })).toContainText("54°FLowest");
-  await page.getByRole("button", { name: "Tomorrow", exact: true }).click();
-  expect(await shading()).toEqual([0, 0]);
+  await canvas.hover({ position: hourAt(box, 14) });
+  await expect(hour).toHaveText("Sun, Nov 22, 2 PM PST");
+  await expect(page.locator("#verdict-title")).toHaveText("14°");
+  await expect(page.locator("#lowest")).toHaveText("54°");
+  await expect(page.locator("#lowest-source")).toHaveText("Open-Meteo");
+  await expect(page.locator("#highest")).toHaveText("68°");
+  await expect(page.locator("#highest-source")).toHaveText("NWS");
+  await expect(readingRow(page, "nws")).toContainText("68°");
+  // The header stays on the present.
+  await expect(page.locator("#now-temperature")).toHaveText("54°");
+  await page.locator(".footer").hover();
+  await expect(hour).toHaveText("Sun, Nov 22, 9 AM PST");
+
+  await canvas.click({ position: hourAt(box, 14) });
+  await page.locator(".footer").hover();
+  await expect(hour).toHaveText("Sun, Nov 22, 2 PM PST");
+  await page.locator("#plot").press("Home");
+  await expect(hour).toHaveText("Sun, Nov 22, 12 AM PST");
+  await expect(verdict).toContainText("Only Open-Meteo reports this hour");
+  await expect(page.getByRole("button", { name: "Hour before" })).toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("button", { name: "Hour after" }).click();
+  await expect(hour).toContainText("1 AM PST");
+  await page.getByRole("button", { name: "Furthest apart at 2 PM" }).click();
+  await expect(hour).toContainText("2 PM PST");
+  await expect(page.locator("#announcement")).toHaveText("Forecast for Sun, Nov 22, 2 PM PST.");
+
+  await page.getByRole("button", { name: /^Mon 23/ }).click();
+  await expect.poll(shading).toEqual([0, 0]);
   expect(errors).toEqual([]);
 });
 
 test.describe("on a touch phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
-  test("dragging a finger across the chart scrubs hours like hover, and a tap selects", async ({ page, browserName }) => {
+  test("dragging a finger across the chart scrubs hours like hover, and lifting it chooses the hour", async ({ page, browserName }) => {
     test.skip(browserName !== "chromium", "Touch drags are dispatched through the Chrome DevTools Protocol");
     await mockDashboard(page);
     await initialForecast(page);
     const canvas = page.locator("#chart");
     await canvas.scrollIntoViewIfNeeded();
     const box = await canvas.boundingBox();
-    const at = hour => ({ x: box.x + 42 + (box.width - 58) * hour / 23, y: box.y + box.height / 2 });
+    // The forecasts, and so today, start at 9 AM.
+    const at = (hour) => ({ x: box.x + 32 + (box.width - 38) * (hour - 9) / 14, y: box.y + box.height / 2 });
     const cdp = await page.context().newCDPSession(page);
     const touch = (type, point) => cdp.send("Input.dispatchTouchEvent", {
       type, touchPoints: point ? [{ ...point, id: 1 }] : [],
     });
-    const tooltip = page.locator("#chart-tooltip");
-    await expect(page.locator("#detail-time")).toContainText("9 AM PST");
+    const hour = page.locator("#hour");
+    await expect(hour).toContainText("9 AM PST");
+    await touch("touchStart", at(12));
+    await expect(hour).toContainText("12 PM");
+    for (let step = 12.25; step <= 18; step += .25) await touch("touchMove", at(step));
+    await expect(hour).toContainText("6 PM");
+    // A cancelled touch (the page took over to scroll) goes back to the chosen hour.
+    await touch("touchCancel");
+    await expect(hour).toContainText("9 AM PST");
 
     await touch("touchStart", at(12));
-    await expect(tooltip).toBeVisible();
-    await expect(tooltip).toContainText("12 PM");
-    await expect(page.locator("#hero-time")).toContainText("12 PM");
-    for (let hour = 12.25; hour <= 18; hour += .25) await touch("touchMove", at(hour));
-    await expect(tooltip).toContainText("6 PM");
-    await expect(page.locator("#hero-time")).toContainText("6 PM");
-    await expect(page.locator("#gap-note")).toContainText("6 PM");
+    for (let step = 12.25; step <= 18; step += .25) await touch("touchMove", at(step));
     await touch("touchEnd");
-    await expect(tooltip).toBeHidden();
-    await expect(page.locator("#hero-time")).toContainText("9 AM");
-    await expect(page.locator("#detail-time")).toContainText("9 AM PST");
+    await expect(hour).toContainText("6 PM PST");
+    await canvas.tap({ position: { x: at(14).x - box.x, y: box.height / 2 } });
+    await expect(hour).toContainText("2 PM PST");
+  });
 
-    await canvas.tap({ position: { x: 42 + (box.width - 58) * 14 / 23, y: box.height / 2 } });
-    await expect(page.locator("#detail-time")).toContainText("2 PM PST");
-    await expect(tooltip).toBeHidden();
+  test("tapping a source under the chart keeps its line and fades the others", async ({ page }) => {
+    await mockDashboard(page);
+    await initialForecast(page);
+    const legend = page.getByRole("group", { name: "Highlight a source on the chart" });
+    await expect(legend.getByRole("button")).toHaveText(["NWS", "Open-Meteo", "MET Norway"]);
+    const pixels = () => page.locator("#chart").evaluate((canvas) => canvas.toDataURL());
+    const before = await pixels();
+    await legend.getByRole("button", { name: "NWS" }).tap();
+    await expect(legend.getByRole("button", { name: "NWS" })).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(pixels).not.toBe(before);
+    await legend.getByRole("button", { name: "NWS" }).tap();
+    await expect(legend.getByRole("button", { name: "NWS" })).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(pixels).toBe(before);
   });
 });
 
-for (const width of [1440, 900, 375]) {
-  test(`greatest difference keeps one height while hovering hours at ${width}px`, async ({ page }) => {
+test("pointing at a source in the table fades the other lines", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  const pixels = () => page.locator("#chart").evaluate((canvas) => canvas.toDataURL());
+  await page.locator(".footer").hover();
+  const before = await pixels();
+  await readingRow(page, "nws").hover();
+  await expect.poll(pixels).not.toBe(before);
+  await page.locator(".footer").hover();
+  await expect.poll(pixels).toBe(before);
+});
+
+for (const width of [1440, 1100, 375]) {
+  test(`nothing moves while hovering hours at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await mockDashboard(page);
     await initialForecast(page);
-    const tile = page.locator("#difference");
-    const canvas = page.locator("#chart");
-    const box = await canvas.boundingBox();
-    const height = () => tile.evaluate((element) => element.getBoundingClientRect().height);
-    for (const metric of ["Temperature", "Rain", "Wind"]) {
-      await page.getByRole("button", { name: metric, exact: true }).click();
-      await page.locator("h1").hover();
-      const expected = await height();
-      const notes = new Set();
+    const layout = () => page.evaluate(() => ["#comparison", "#readings", "#detail-rows", "#now"].map((id) => {
+      const { top, height } = document.querySelector(id).getBoundingClientRect();
+      return [top, height];
+    }));
+    for (const [name, area] of [["Temp", "#chart"], ["Wind", "#chart"], ["Precipitation", "#lanes"]]) {
+      await metric(page, name).click();
+      await page.locator(area).scrollIntoViewIfNeeded();
+      const box = await page.locator(area).boundingBox();
+      const expected = await layout();
+      const seen = new Set();
+      const start = name === "Precipitation" ? 165 : 45;
       for (let step = 0; step <= 12; step++) {
-        await canvas.hover({ position: { x: 50 + (box.width - 66) * step / 12, y: box.height / 2 } });
-        notes.add(await page.locator("#gap-note").textContent());
-        expect(await height(), `${metric} at step ${step}`).toBe(expected);
+        await page.locator(area).hover({ position: { x: start + (box.width - start - 5) * step / 12, y: 40 } });
+        seen.add(await page.locator("#hour").textContent());
+        expect(await layout(), `${name} at step ${step}`).toEqual(expected);
       }
-      expect(notes.size, metric).toBeGreaterThan(1);
+      expect(seen.size, name).toBeGreaterThan(5);
     }
   });
 }
 
+for (const width of [1440, 375]) {
+  test(`the page keeps its shape while forecasts arrive at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    let unblock;
+    const held = new Promise((resolve) => { unblock = resolve; });
+    await mockDashboard(page, { forecast: async (route, source) => {
+      await held;
+      if (source !== "open-meteo") return false;
+      const data = fixture(source);
+      data.rows = Array.from({ length: 15 * 24 }, (_, i) => ({ ...data.rows[0], t: START + i * HOUR }));
+      await route.fulfill({ json: openMeteoFixture(data) });
+      return true;
+    } });
+    await expect(page.locator("#now-condition")).toHaveText("Loading forecast");
+    await page.evaluate(() => document.fonts.ready);
+    const places = () => page.evaluate(() => ["#day-strip", ".day", ".day:nth-child(3)", "#comparison", "#readings", "#detail-rows", ".footer"]
+      .map((id) => { const { left, top } = document.querySelector(id).getBoundingClientRect(); return [Math.round(left), Math.round(top)]; }));
+    const before = await places();
+    unblock();
+    await initialForecast(page);
+    expect(await places()).toEqual(before);
+  });
+}
+
 test("shades the chart up to the current hour and moves on with the selection when the hour turns", async ({ page }) => {
-  await page.clock.install({ time: START + 40 * 60_000 });
+  // The forecasts, and so today, start at 9 AM.
+  await page.clock.install({ time: START + 100 * 60_000 });
   await mockDashboard(page, { fixedTime: false });
   await initialForecast(page);
-  await expect(page.locator("#detail-time")).toContainText("9 AM PST");
+  await expect(page.locator("#hour")).toContainText("10 AM PST");
   const shadeAt = hours => page.locator("#chart").evaluate((element, hours) => {
     const context = element.getContext("2d");
     const scale = element.width / element.clientWidth;
     return hours.map(hour => context.getImageData(
-      Math.round((42 + (element.clientWidth - 58) * hour / 23) * scale), Math.round(17 * scale), 1, 1,
+      Math.round((42 + (element.clientWidth - 48) * (hour - 9) / 14) * scale), Math.round(30 * scale), 1, 1,
     ).data[3]);
   }, hours);
-  // 9:40: the shade stops at the 9 AM line rather than creeping toward 10 AM.
-  let [past, ahead] = await shadeAt([8.9, 9.6]);
+  // 10:40: the shade stops at the 10 AM line rather than creeping toward 11 AM.
+  let [past, ahead] = await shadeAt([9.9, 10.6]);
   expect(past).toBeGreaterThan(0);
   expect(ahead).toBe(0);
 
   await page.clock.fastForward(21 * 60_000);
-  await expect(page.locator("#detail-time")).toContainText("10 AM PST");
-  [past, ahead] = await shadeAt([9.6, 10.4]);
+  await expect(page.locator("#hour")).toContainText("11 AM PST");
+  [past, ahead] = await shadeAt([10.6, 11.4]);
   expect(past).toBeGreaterThan(0);
   expect(ahead).toBe(0);
 });
 
-test("switches rain, wind, and temperature and handles missing rain probability", async ({ page }) => {
+test("switches wind and temperature and handles missing rain probability", async ({ page }) => {
   await mockDashboard(page);
   await initialForecast(page);
-  await page.getByRole("button", { name: "Rain", exact: true }).click();
-  const hour = page.getByRole("combobox", { name: "Forecast hour" });
-  await expect(page.locator("#gap-value")).toHaveText("10 pp");
-  await hour.selectOption({ label: "12 PM PST" });
-  await expect(page.locator("#hero-rain")).toHaveText("45%");
-  await expect(page.locator("#gap-value")).toHaveText("60 pp");
-  await expect(page.locator("#legend")).toContainText("MET Norway · No data");
-  const metStatus = page.locator('#source-list [data-source="met-norway"] .source-status');
-  await expect(metStatus).toHaveText("No rain chance data for this day");
-  await expect(page.locator("#source-count")).toHaveText("2 reporting");
-  const met = page.getByRole("row", { name: /MET Norway/ });
-  await expect(met.locator("td").nth(2)).toHaveText("—");
-  await expect(page.getByRole("row", { name: /Open-Meteo/ })).toContainText("75%Highest");
+  const title = page.locator("#verdict-title");
+  await page.getByRole("button", { name: "Furthest apart at 2 PM" }).click();
+  await expect(readingRow(page, "met-norway").locator("td").nth(2)).toHaveText("—");
+  await expect(readingRow(page, "open-meteo").locator("td").nth(2)).toHaveText("10");
 
-  await page.getByRole("button", { name: "Wind", exact: true }).click();
-  await hour.selectOption({ label: "5 PM PST" });
-  await expect(page.locator("#gap-value")).toHaveText("17 mph");
-  await expect(metStatus).toHaveText("Forecast available");
+  await metric(page, "Wind").click();
+  await page.getByRole("button", { name: "Furthest apart at 5 PM" }).click();
+  await expect(title).toHaveText("17 mph");
   await initialForecast(page);
-  await page.getByRole("button", { name: /Celsius and kilometers/ }).click();
-  await expect(page.locator("#hero-temperature")).toHaveText("12°C");
-  await expect(page.locator("#gap-value")).toHaveText("27 km/h");
-  await page.getByRole("button", { name: "Temperature", exact: true }).click();
-  await expect(page.locator("#chart-unit")).toHaveText("temperature (°C)");
-  await hour.selectOption({ label: "2 PM PST" });
-  await expect(page.locator("#gap-value")).toHaveText("8°C");
-  await expect(page.locator("#hero-temperature")).toHaveText("15°C");
+  const settings = await openSettings(page);
+  await settings.getByRole("button", { name: /Celsius and kilometers/ }).click();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+  await expect(page.locator("#now-temperature")).toHaveText("12°");
+  await expect(title).toHaveText("27 km/h");
+  await expect(page.locator("#wind-unit")).toHaveText("km/h");
+  await metric(page, "Temp").click();
+  await page.getByRole("button", { name: "Furthest apart at 2 PM" }).click();
+  await expect(title).toHaveText("8°");
   await page.reload();
   await initialForecast(page);
+  await openSettings(page);
   await expect(page.getByRole("button", { name: /Celsius and kilometers/ })).toHaveAttribute("aria-pressed", "true");
 });
 
-test("shows hourly conditions and opens Snow only for a selected source and date with snow", async ({ page }) => {
+test("draws rain and snow for each source through the day", async ({ page }) => {
   await mockDashboard(page, { forecast: async (route, source) => {
     if (source !== "open-meteo") return false;
     const data = openMeteoFixture(fixture(source));
     data.hourly.weather_code[1] = 0;
     data.hourly.weather_code[2] = 66;
     data.hourly.weather_code[3] = 96;
+    data.hourly.precipitation_probability = data.hourly.time.map((_, index) => index === 2 ? 70 : 20);
     data.hourly.snowfall = Array(data.hourly.time.length).fill(0);
     data.hourly.snowfall[17] = 2.54;
     await route.fulfill({ json: data });
     return true;
   } });
   await initialForecast(page);
-  const snow = page.getByRole("button", { name: "Snow", exact: true });
-  await expect(snow).toBeHidden();
-  await page.getByRole("button", { name: "Conditions", exact: true }).click();
-  const outlook = page.locator("#outlook");
-  const first = outlook.getByRole("row", { name: /^9 AM PST/ });
-  await expect(first.locator("td")).toHaveText(["Sunny", "Cloudy", "Partly cloudy"]);
-  for (const [hour, label, weather] of [["10 AM", "Freezing rain", "freezingRain"], ["11 AM", "Hail", "hail"]]) {
-    const cell = outlook.getByRole("row", { name: new RegExp(`^${hour} PST`) }).locator("td").first();
-    await expect(cell).toHaveText(label);
-    await expect(cell.locator(".outlook-condition")).toHaveAttribute("data-weather", weather);
-    await expect(cell.locator("use")).toHaveAttribute("href", `#icon-${weather}`);
-  }
-  await outlook.getByRole("row", { name: /^10 AM PST/ }).locator("td").first().click();
-  await expect(page.locator("#detail-time")).toContainText("10 AM PST");
-  await expect(outlook.getByRole("button", { name: "10 AM PST" })).toHaveAttribute("aria-pressed", "true");
-  await outlook.getByRole("button", { name: "11 AM PST" }).focus();
-  await page.keyboard.press("Enter");
-  await expect(page.locator("#detail-time")).toContainText("11 AM PST");
-  await page.getByRole("button", { name: "Tomorrow" }).click();
-  await snow.click();
-  await expect(outlook.getByRole("row", { name: /1 AM PST/ }).first()).toContainText("1 in");
+  await expect(page.locator("[data-metric]")).toHaveText(["Temp", "Wind", "Precipitation"]);
+  await metric(page, "Precipitation").click();
+  await expect(page.locator("#plot")).toBeHidden();
+  const lane = page.locator('.lane[data-source="open-meteo"]');
+  await expect(lane.getByRole("img")).toHaveAttribute("aria-label", "Dry, up to 20% chance, 9 AM to 10 AM; Freezing rain, up to 70% chance, 10 AM to 11 AM; Hail, up to 20% chance, 11 AM to 12 PM; Dry, up to 20% chance, 12 PM to 12 AM");
+  await expect(lane.locator(".run").nth(1)).toHaveAttribute("data-weather", "freezingRain");
+  await expect(lane.locator(".run").nth(2).locator("use")).toHaveAttribute("href", "#icon-hail");
+  const strip = lane.locator(".strip");
+  const { width } = await strip.boundingBox();
+  await strip.click({ position: { x: width * 1.5 / 15, y: 20 } });
+  await expect(page.locator("#hour")).toContainText("10 AM PST");
+  await expect(page.locator("#verdict-title")).toHaveText("Dry or freezing rain");
+  await expect(readingRow(page, "open-meteo").locator("td").nth(2)).toHaveText("70");
+  // Moving onto the source names goes back to the chosen hour.
+  await strip.hover({ position: { x: width * 6.5 / 15, y: 20 } });
+  await expect(page.locator("#hour")).toContainText("3 PM PST");
+  await lane.locator(".lane-name").hover();
+  await expect(page.locator("#hour")).toContainText("10 AM PST");
+  await page.locator("#strips").press("ArrowRight");
+  await expect(page.locator("#hour")).toContainText("11 AM PST");
+  await expect(readingRow(page, "open-meteo").getByRole("img", { name: "Hail" })).toBeVisible();
+
+  await page.getByRole("button", { name: /^Mon 23/ }).click();
+  await expect(lane.locator('[data-weather="snow"]')).toHaveAttribute("title", "Snow, 1 in, up to 20% chance, 1 AM to 2 AM");
+  await openSettings(page);
   await page.getByRole("button", { name: /Celsius and kilometers/ }).click();
-  await expect(outlook).toContainText("2.54 cm");
-  await page.getByRole("switch", { name: "Compare Open-Meteo" }).uncheck();
-  await expect(snow).toBeHidden();
-  await expect(page.locator("#plot")).toBeVisible();
+  await expect(lane.locator('[data-weather="snow"]')).toHaveAttribute("title", /^Snow, 2\.54 cm/);
 });
 
-test("calendar offers only reported dates across months and keeps the selected day visible", async ({ page }) => {
+test("includes every source in the area, leaves out those that turn out not to reach it, and undoes it", async ({ page }) => {
+  await mockDashboard(page, { forecast: async (route, source) => {
+    if (source !== "hrdpsw") return false;
+    await route.fulfill({ status: 400, headers: { "Access-Control-Allow-Origin": "*" },
+      json: { error: true, reason: "No data is available for this location" } });
+    return true;
+  } });
+  await initialForecast(page);
+  const dialog = await openSources(page);
+  const button = page.locator("#include-all");
+  await dialog.getByRole("switch", { name: "Compare favorites only" }).setChecked(true);
+  await expect(button).toHaveText("Include all sources in my area");
+  await button.click();
+  const area = SOURCES.filter(({ id, region }) => ["world", "north-america"].includes(region) && id !== "hrdpsw").map(({ id }) => id);
+  await expectReporting(page, area.length);
+  const on = () => dialog.locator("li:has([role=switch]:checked)").evaluateAll((cards) => cards.map(({ dataset }) => dataset.source));
+  expect((await on()).sort()).toEqual([...area].sort());
+  await expect(dialog.getByRole("switch", { name: "Compare favorites only" })).not.toBeChecked();
+
+  await expect(button).toHaveText("Undo include all");
+  await button.click();
+  expect((await on()).sort()).toEqual(["met-norway", "nws", "open-meteo"]);
+  await expect(dialog.getByRole("switch", { name: "Compare favorites only" })).toBeChecked();
+
+  // A choice of one's own ends the undo. The choice survives a reload.
+  await button.click();
+  await expect.poll(async () => (await on()).length).toBe(area.length);
+  await dialog.getByRole("switch", { name: "Compare Japan JMA", exact: true }).setChecked(false);
+  await expect(button).toHaveText("Include all sources in my area");
+  await dialog.getByRole("switch", { name: "Compare Japan JMA", exact: true }).setChecked(true);
+  await expect(button).toHaveText("All sources in your area are on");
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  // With only favorites compared, there is still something to include.
+  await dialog.getByRole("switch", { name: "Compare favorites only" }).setChecked(true);
+  await expect(button).toHaveText("Include all sources in my area");
+  await dialog.getByRole("switch", { name: "Compare favorites only" }).setChecked(false);
+  await page.reload();
+  await expectReporting(page, area.length);
+});
+
+test("undoing include all stops the requests it started", async ({ page }) => {
+  const held = [];
+  await mockDashboard(page, { forecast: async (route, source) => {
+    if (["open-meteo", "nws", "met-norway"].includes(source)) return false;
+    held.push(source);
+    await new Promise(() => {});
+  } });
+  await initialForecast(page);
+  await openSources(page);
+  const button = page.locator("#include-all");
+  await button.click();
+  await expect.poll(() => held.length).toBeGreaterThan(3);
+  const started = held.length;
+  await button.click();
+  await expect(page.locator("#refresh")).toHaveAttribute("aria-busy", "false");
+  await page.waitForTimeout(500);
+  // The ones still in line never start.
+  expect(held.length).toBe(started);
+  expect(started).toBeLessThan(12);
+  await expect(page.locator("#announcement")).toHaveText("Your earlier sources are back.");
+});
+
+test("a source has a precipitation strip only on the days it reaches", async ({ page }) => {
+  await mockDashboard(page, { forecast: async (route, source) => {
+    if (source !== "open-meteo") return false;
+    const data = fixture(source, 47.6062);
+    // Until this evening, and nothing in the first two hours.
+    await route.fulfill({ json: openMeteoFixture({ rows: data.rows.slice(2, 12) }), headers: { "Access-Control-Allow-Origin": "*" } });
+    return true;
+  } });
+  await initialForecast(page);
+  await metric(page, "Precipitation").click();
+  await expect(page.locator(".lane")).toHaveCount(3);
+  await expect(page.locator('.lane[data-source="open-meteo"] .unreported')).toHaveCount(1);
+  await page.locator(".day").nth(1).click();
+  await expect(page.locator(".lane")).toHaveCount(2);
+  await expect(page.locator('.lane[data-source="open-meteo"]')).toHaveCount(0);
+});
+
+test("the readings card holds every source, whatever the window size", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  await openSources(page);
+  await page.locator("#include-all").click();
+  await closeSources(page);
+  for (const [width, height] of [[1130, 800], [1440, 900], [2133, 1200], [820, 1000], [360, 800]]) {
+    await page.setViewportSize({ width, height });
+    for (const name of ["Temp", "Precipitation"]) {
+      await metric(page, name).click();
+      const [rows, inside, clear] = await page.evaluate(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const cards = ["#readings", "#comparison"].map((id) => box(id).bottom);
+        return [document.querySelectorAll("#detail-rows tr").length, box("#detail-rows").bottom <= cards[0], box(".footer").top >= Math.max(...cards) - 1];
+      });
+      expect(rows).toBeGreaterThan(15);
+      expect([inside, clear], `${name} at ${width}px`).toEqual([true, true]);
+    }
+  }
+});
+
+test("sources out for the day share one row, and today starts where the others do", async ({ page }) => {
+  await mockDashboard(page, { forecast: async (route, source) => {
+    if (["nws", "met-norway"].includes(source)) return false;
+    await route.fulfill({ status: 429, json: { error: true }, headers: {
+      "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "retry-after, x-ratelimit-window",
+      "Retry-After": "7200", "X-RateLimit-Window": "86400",
+    } });
+    return true;
+  } });
+  await expectReporting(page, 2);
+  const dialog = await openSources(page);
+  for (const name of ["ECMWF IFS", "NOAA GFS", "DWD ICON"]) await dialog.getByRole("switch", { name: `Compare ${name}`, exact: true }).check();
+  await closeSources(page);
+  await expect(page.locator("#detail-rows tr")).toHaveCount(3);
+  await expect(page.locator("#detail-rows tr").last()).toHaveText(/^4 more sourcesDaily limit reached, back at/);
+  await metric(page, "Precipitation").click();
+  await expect(page.locator(".lane")).toHaveCount(2);
+  // Both start at 9 AM: no empty morning before them.
+  await expect(page.locator(".unreported")).toHaveCount(0);
+  await expect(page.locator(".run").first()).toHaveAttribute("title", /9 AM to/);
+});
+
+test("a tall screen keeps the chart wide, and precipitation fills the same card", async ({ page }) => {
+  await page.setViewportSize({ width: 2133, height: 1200 });
+  await mockDashboard(page);
+  await initialForecast(page);
+  const box = (selector) => page.locator(selector).boundingBox();
+  const plot = await box("#plot");
+  expect(plot.width / plot.height).toBeGreaterThan(1.4);
+  const card = await box("#comparison");
+  await metric(page, "Precipitation").click();
+  expect(await box("#comparison")).toEqual(card);
+  const hours = await box("#strip-hours");
+  const lanes = await box(".lane:last-child");
+  expect(hours.y - lanes.y - lanes.height).toBeLessThan(12);
+  expect(card.y + card.height - hours.y - hours.height).toBeLessThan(20);
+  // Only a source that gives a chance has a graph of it.
+  await expect(page.locator('.lane[data-source="open-meteo"] .chances')).toBeVisible();
+  await expect(page.locator('.lane[data-source="met-norway"] .chances')).toHaveCount(0);
+});
+
+test("the day strip offers only reported dates, with highs, lows and the widest gap", async ({ page }) => {
   await mockDashboard(page, { forecast: async (route, source) => {
     if (source !== "met-norway") return false;
     const data = fixture(source);
@@ -429,122 +650,274 @@ test("calendar offers only reported dates across months and keeps the selected d
     return true;
   } });
   await initialForecast(page);
-  await expect(page.locator("#dates button")).toHaveText(["Today", "Tomorrow"]);
-  const trigger = page.getByRole("button", { name: /Choose forecast date/ });
-  await trigger.click();
-  const calendar = page.getByRole("group", { name: "Available forecast dates" });
-  await expect(calendar.getByRole("button")).toHaveCount(5);
-  await expect(calendar.getByRole("button", { name: "Sunday, November 22, 2026" })).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(trigger).toBeFocused();
-  await expect(calendar).toBeHidden();
-  await trigger.click();
-  await calendar.getByRole("button", { name: "Wednesday, December 2, 2026" }).click();
-  await expect(calendar).toBeHidden();
-  await expect(trigger).toContainText("Dec 2");
-  await expect(page.locator("#detail-time")).toContainText("Wed, Dec 2");
-  await expect(page.locator("#source-count")).toHaveText("1 reporting");
-  await expect(page.locator('#source-list [data-source="open-meteo"] .source-status')).toHaveText("No temperature data for this day");
-  await expect(page.locator('#source-list [data-source="met-norway"] .source-status')).toHaveText("Forecast available");
+  const days = page.getByRole("group", { name: "Forecast day" }).getByRole("button");
+  await expect(days).toHaveCount(5);
+  await expect(days.nth(0)).toHaveAccessibleName(/^Today Nov 22 Cloudy ?, high 59° ?, low 54° ?, Up to 14° apart$/);
+  await expect(days.nth(1)).toHaveAccessibleName(/^Mon 23 .*high 55° ?, low 54° ?, Up to 5° apart$/);
+  await expect(days.nth(4)).toHaveAccessibleName(/^Wed 2 .*Until 9 AM$/);
+  await days.nth(4).click();
+  await expect(days.nth(4)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#hour")).toHaveText("Wed, Dec 2, 9 AM PST");
+  await expectReporting(page, 1);
+  await expect(card(page, "open-meteo").locator(".source-status")).toHaveText("No temperature this day");
+  await expect(card(page, "met-norway")).toHaveAttribute("data-status", "ok");
 
-  await page.getByRole("switch", { name: "Compare MET Norway" }).uncheck();
-  await expect(page.getByRole("button", { name: "Today" })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("#source-count")).toHaveText("2 reporting");
-  await trigger.click();
-  await expect(calendar.getByRole("button", { name: "Wednesday, December 2, 2026" })).toHaveCount(0);
+  await toggleSource(page, "MET Norway", false);
+  await expect(days.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(days).toHaveCount(4);
+  await expect(days.nth(3)).toContainText("Until");
+  await expectReporting(page, 2);
 });
 
-test("changes dates and selects hours with the chart, keyboard, and dropdown", async ({ page }) => {
+test("a long day strip scrolls with its arrows and keeps the chosen day in view on a phone", async ({ page }) => {
+  await mockDashboard(page, { forecast: async (route, source) => {
+    if (source !== "open-meteo") return false;
+    const data = fixture(source);
+    data.rows = Array.from({ length: 15 * 24 }, (_, i) => ({ ...data.rows[0], t: START + i * HOUR }));
+    await route.fulfill({ json: openMeteoFixture(data) });
+    return true;
+  } });
+  await initialForecast(page);
+  const days = page.getByRole("group", { name: "Forecast day" });
+  await expect(days.getByRole("button")).toHaveCount(16);
+  const earlier = page.getByRole("button", { name: "Earlier days" });
+  const later = page.getByRole("button", { name: "Later days" });
+  await expect(earlier).toHaveAttribute("aria-disabled", "true");
+  await later.click();
+  await expect(later).toHaveAttribute("aria-disabled", "true");
+  await expect(earlier).toHaveAttribute("aria-disabled", "false");
+  await days.getByRole("button").last().click();
+  await page.setViewportSize({ width: 360, height: 780 });
+  await expect(later).toBeHidden();
+  await days.getByRole("button").nth(8).click();
+  await expect(days.getByRole("button").nth(8)).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+});
+
+test("another day's lines draw in from the left, and nothing else moves", async ({ page }) => {
+  await page.clock.install({ time: START });
+  await mockDashboard(page, { fixedTime: false });
+  await initialForecast(page);
+  await page.clock.pauseAt(START + 60_000);
+  const pixels = () => page.locator("#chart").evaluate((canvas) => canvas.toDataURL());
+  const settle = async () => { await page.clock.runFor(600); return pixels(); };
+  // How much of each half clearly differs from the finished chart. Clipping changes the shade of some edges.
+  const halves = () => page.locator("#chart").evaluate((canvas) => {
+    const width = Math.floor(canvas.width / 2);
+    const now = [0, width].map((x) => canvas.getContext("2d").getImageData(x, 0, width, canvas.height).data);
+    window.finished ??= now;
+    return now.map((data, half) => data.filter((value, index) => Math.abs(value - window.finished[half][index]) > 80).length);
+  });
+  const today = page.getByRole("button", { name: /^Today/ });
+  const monday = page.getByRole("button", { name: /^Mon 23/ });
+  const first = await settle();
+  await monday.click();
+  const second = await settle();
+  expect(await halves()).toEqual([0, 0]);
+  await today.click();
+  expect(await settle()).toBe(first);
+  await monday.click();
+  await page.clock.runFor(150);
+  // The numbers don't wait for the lines.
+  await expect(page.locator("#hour")).toHaveText("Mon, Nov 23, 6 AM PST");
+  const partway = await halves();
+  expect(partway[0]).toBe(0);
+  expect(partway[1]).toBeGreaterThan(500);
+
+  // Turning back and forth partway still ends on the exact chart.
+  await today.click();
+  await page.clock.runFor(100);
+  await monday.click();
+  expect(await settle()).toBe(second);
+
+  // Another reading draws in too, also when the chart comes back from Precipitation. The same one again doesn't.
+  await metric(page, "Wind").click();
+  const started = await pixels();
+  const wind = await settle();
+  expect(started).not.toBe(wind);
+  await metric(page, "Precipitation").click();
+  await metric(page, "Temp").click();
+  expect(await pixels()).not.toBe(second);
+  expect(await settle()).toBe(second);
+  await metric(page, "Temp").click();
+  expect(await pixels()).toBe(second);
+
+  // Units are the same lines, so they switch at once.
+  await openSettings(page);
+  await page.getByRole("button", { name: /Celsius and kilometers/ }).click();
+  const celsius = await pixels();
+  expect(celsius).not.toBe(second);
+  expect(await settle()).toBe(celsius);
+  await page.getByRole("button", { name: /Fahrenheit and miles/ }).click();
+  expect(await pixels()).toBe(second);
+  await page.keyboard.press("Escape");
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await today.click();
+  expect(await pixels()).toBe(first);
+});
+
+test("precipitation strips draw in from the left for another day or reading", async ({ page }) => {
   await mockDashboard(page);
   await initialForecast(page);
-  await page.getByRole("button", { name: "Tomorrow" }).click();
-  await expect(page.getByRole("button", { name: "Tomorrow" })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("#detail-time")).toHaveText("Mon, Nov 23 · 12 AM PST");
-  await expect(page.locator("#hero-time")).toHaveText("Mon, Nov 23 · 12 AM PST");
-  await expect(page.locator("#hero-humidity")).toHaveText("65%");
+  // Clicks, then reports how many strips are drawing in, and how wide each is halfway and at the end.
+  const drawing = (selector) => page.evaluate((selector) => {
+    document.querySelector(selector).click();
+    return [...document.querySelectorAll("#lanes .runs")].flatMap((track) => track.getAnimations().map((animation) => {
+      animation.pause();
+      animation.currentTime = animation.effect.getTiming().duration / 2;
+      const shown = parseFloat(getComputedStyle(track).clip.split(",")[1]) / track.clientWidth;
+      animation.finish();
+      return shown > .6 && shown < .9 && getComputedStyle(track).clip === "auto";
+    }));
+  }, selector);
+  const every = [true, true, true];
+  expect(await drawing("[data-metric=precip]")).toEqual(every);
+  expect(await drawing("[data-metric=precip]")).toEqual([]);
+  expect(await drawing("#days .day:nth-child(2)")).toEqual(every);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await drawing("#days .day:nth-child(1)")).toEqual([]);
+});
+
+test("lines faded for a picked source come back at full strength when it goes away", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install({ time: START });
+  await mockDashboard(page, { fixedTime: false });
+  await initialForecast(page);
+  await page.clock.pauseAt(START + 60_000);
+  const settled = async () => {
+    await page.clock.runFor(600);
+    return page.locator("#chart").evaluate((canvas) => canvas.toDataURL());
+  };
+  const name = (id) => page.locator(`#legend [data-source="${id}"]`);
+  await name("nws").click();
+  await settled();
+  await page.getByRole("button", { name: "Precipitation", exact: true }).click();
+  await toggleSource(page, "National Weather Service", false);
+  await settled();
+  await page.getByRole("button", { name: "Temp", exact: true }).click();
+  const returned = await settled();
+  await name("open-meteo").click();
+  expect(await settled()).not.toBe(returned);
+  await name("open-meteo").click();
+  expect(await settled()).toBe(returned);
+});
+
+test("only one header panel is open at a time, from the keyboard too", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  await page.locator("#settings-button").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#settings-panel")).toBeVisible();
+  await page.locator("#place-button").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#place-panel")).toBeVisible();
+  await expect(page.locator("#settings-panel")).toBeHidden();
+});
+
+test("a day opens where sources disagree most, and hours change with the chart and keyboard", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  const monday = page.getByRole("button", { name: /^Mon 23/ });
+  await monday.click();
+  await expect(monday).toHaveAttribute("aria-pressed", "true");
+  const hour = page.locator("#hour");
+  await expect(hour).toHaveText("Mon, Nov 23, 6 AM PST");
+  await expect(page.locator("#verdict-title")).toHaveText("5°");
   const plot = page.locator("#plot");
   await plot.focus();
   await plot.press("ArrowRight");
-  await expect(page.locator("#detail-time")).toHaveText("Mon, Nov 23 · 1 AM PST");
-  await expect(page.locator("#chart-tooltip")).toBeVisible();
+  await expect(hour).toHaveText("Mon, Nov 23, 7 AM PST");
   await plot.press("End");
-  await expect(page.locator("#detail-time")).toContainText("11 PM PST");
-  await plot.press("Escape");
-  await expect(page.locator("#chart-tooltip")).toBeHidden();
-  await plot.locator("canvas").hover({ position: { x: 48, y: 90 } });
-  await expect(page.locator("#chart-tooltip")).toContainText("Open-Meteo");
-  await plot.locator("canvas").click({ position: { x: 42, y: 90 } });
-  await expect(page.locator("#detail-time")).toContainText("12 AM PST");
-
-  await page.getByRole("button", { name: "Choose forecast date" }).click();
-  await page.getByRole("button", { name: "Tuesday, November 24, 2026" }).click();
-  await expect(page.locator("#detail-time")).toContainText("Tue, Nov 24");
-  await page.getByRole("combobox", { name: "Forecast hour" }).selectOption({ label: "5 AM PST" });
-  await expect(page.locator("#detail-time")).toContainText("5 AM PST");
-  await expect(page.locator("#hero-time")).toHaveText("Tue, Nov 24 · 5 AM PST");
-  await expect(page.locator("#hero-temperature")).toHaveText("55°F");
-  await page.getByRole("button", { name: "Today", exact: true }).click();
-  await expect(page.locator("#hero-humidity")).toHaveText("80%");
+  await expect(hour).toContainText("11 PM PST");
+  await plot.press("ArrowRight");
+  await expect(hour).toContainText("Mon, Nov 23, 11 PM PST");
+  await plot.locator("canvas").click({ position: { x: 42, y: 120 } });
+  await expect(hour).toContainText("12 AM PST");
+  await page.getByRole("button", { name: /^Today/ }).click();
+  await expect(hour).toHaveText("Sun, Nov 22, 9 AM PST");
 });
 
 test("stores source switches and favorites and guides users through empty states", async ({ page }) => {
   await mockDashboard(page);
   await initialForecast(page);
-  const filter = page.getByRole("button", { name: "Compare favorites only" });
-  const favorite = page.getByRole("button", { name: "Favorite Open-Meteo" });
-  const toggle = page.getByRole("switch", { name: "Compare Open-Meteo" });
+  const dialog = await openSources(page);
+  const filter = dialog.getByRole("switch", { name: "Compare favorites only" });
+  const favorite = dialog.getByRole("button", { name: "Favorite Open-Meteo" });
+  const toggle = dialog.getByRole("switch", { name: "Compare Open-Meteo" });
 
-  await filter.click();
-  await expect(page.getByText("No favorites in this comparison")).toBeVisible();
-  await expect(page.locator("#hero-temperature")).toHaveText("—");
+  await filter.check();
+  await expect(page.locator("#empty-title")).toHaveText("No favorites to compare");
+  await expect(page.locator("#now-condition")).toHaveText("No sources on");
   await favorite.click();
   await expect(favorite).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("#source-count")).toHaveText("1 reporting");
-  await expect(page.locator("#gap-note")).toContainText("at least two sources");
-  await expect(page.locator("#hero-temperature")).toHaveText("54°F");
-  await page.getByRole("button", { name: "Favorite MET Norway" }).click();
-  await expect(page.locator("#source-count")).toHaveText("2 reporting");
+  await expectReporting(page, 1);
+  await expect(page.locator("#verdict-note")).toHaveText("Only Open-Meteo reports this hour");
+  await expect(page.locator("#now-temperature")).toHaveText("54°");
+  await expect(page.locator("#now-note")).toHaveText("This hour, from Open-Meteo");
+  await dialog.getByRole("button", { name: "Favorite MET Norway" }).click();
+  await expectReporting(page, 2);
 
   await toggle.uncheck();
-  await expect(page.locator("#source-count")).toHaveText("1 reporting");
+  await expectReporting(page, 1);
   await page.reload();
-  await expect(page.locator("#source-count")).toHaveText("1 reporting");
-  await expect(filter).toHaveAttribute("aria-pressed", "true");
+  await expectReporting(page, 1);
+  await openSources(page);
+  await expect(filter).toBeChecked();
   await expect(favorite).toHaveAttribute("aria-pressed", "true");
   await expect(toggle).not.toBeChecked();
-  await expect(page.locator("#hero-temperature")).toHaveText("55°F");
+  await expect(page.locator("#now-temperature")).toHaveText("55°");
   await favorite.click();
   await expect(favorite).toHaveAttribute("aria-pressed", "false");
-  await filter.click();
-  await page.getByRole("switch", { name: "Compare MET Norway" }).uncheck();
-  await page.getByRole("switch", { name: "Compare National Weather Service" }).uncheck();
-  await expect(page.getByText("No sources selected")).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "Forecast hour" })).toBeDisabled();
+  await filter.uncheck();
+  await dialog.getByRole("switch", { name: "Compare MET Norway" }).uncheck();
+  await dialog.getByRole("switch", { name: "Compare National Weather Service" }).uncheck();
+  await closeSources(page);
+  await expect(page.getByText("Nothing to compare yet")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Hour after" })).toHaveAttribute("aria-disabled", "true");
+  await page.locator("#empty").getByRole("button", { name: "Choose sources" }).click();
   await toggle.check();
-  await expect(page.locator("#source-count")).toHaveText("1 reporting");
+  await expectReporting(page, 1);
+});
+
+test("a source keeps its line color while others come and go", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  const line = (id) => readingRow(page, id).locator(".line-key").getAttribute("data-line");
+  const before = await line("met-norway");
+  await toggleSource(page, "Open-Meteo", false);
+  expect(await line("met-norway")).toBe(before);
+  await toggleSource(page, "Canada GEM", true);
+  await expectReporting(page, 3);
+  expect(await line("met-norway")).toBe(before);
+  await page.reload();
+  await expectReporting(page, 3);
+  expect(await line("met-norway")).toBe(before);
 });
 
 test("switches cities with keyboard and pointer, uses local time, and saves the location", async ({ page }) => {
   const requests = await mockDashboard(page);
   await initialForecast(page);
-  const search = page.getByRole("combobox", { name: "Search for a city" });
+  const search = await openPlace(page);
   await search.fill("London");
   await expect(cityOptions(page)).toHaveCount(2);
   await search.press("ArrowDown");
   await search.press("ArrowDown");
   await search.press("ArrowUp");
   await search.press("Enter");
-  await expect(page.getByRole("heading", { name: "London, England" })).toBeVisible();
-  await expect(page.locator("#source-count")).toHaveText("2 reporting");
-  await expect(page.locator("[data-source=nws] .source-status")).toHaveText("Outside coverage");
-  await expect(page.locator("#detail-time")).toContainText("5 PM GMT");
+  await expect(page.locator("#place-button")).toHaveText(/London, England/);
+  await expectReporting(page, 2);
+  await expect(card(page, "nws").locator(".source-status")).toHaveText("Doesn’t cover London");
+  await expect(readingRow(page, "nws")).toContainText("Not covered here");
+  await expect(page.locator("#hour")).toContainText("5 PM GMT");
   expect(requests.filter(({ latitude }) => latitude === LONDON.latitude).map(({ source }) => source).sort())
     .toEqual(["met-norway", "open-meteo"]);
+  await expect(page.locator("#place-button")).toBeFocused();
   await page.reload();
-  await expect(page.getByRole("heading", { name: "London, England" })).toBeVisible();
-  await search.fill("London");
+  await expect(page.locator("#place-button")).toHaveText(/London, England/);
+  await (await openPlace(page)).fill("London");
   await page.getByRole("option", { name: /London Ontario/ }).click();
-  await expect(page.getByRole("heading", { name: "London, Ontario" })).toBeVisible();
+  await expect(page.locator("#place-button")).toHaveText(/London, Ontario/);
 });
 
 test("late direct provider results cannot overwrite forecasts for a newly selected city", async ({ page }) => {
@@ -564,15 +937,15 @@ test("late direct provider results cannot overwrite forecasts for a newly select
     return true;
   } });
   try {
-    await expect(page.locator("#source-count")).toHaveText("2 reporting");
-    await page.getByRole("combobox", { name: "Search for a city" }).fill("London");
+    await expectReporting(page, 2);
+    await (await openPlace(page)).fill("London");
     await cityOptions(page).first().click();
-    await expect(page.getByRole("heading", { name: "London, England" })).toBeVisible();
-    await expect(page.locator("#hero-temperature")).toHaveText("47°F");
+    await expect(page.locator("#place-button")).toHaveText(/London, England/);
+    await expect(page.locator("#now-temperature")).toHaveText("47°");
     unblock();
     await finished;
-    await expect(page.locator("#hero-temperature")).toHaveText("47°F");
-    await expect(page.locator("#source-count")).toHaveText("2 reporting");
+    await expect(page.locator("#now-temperature")).toHaveText("47°");
+    await expectReporting(page, 2);
   } finally {
     unblock();
   }
@@ -581,7 +954,9 @@ test("late direct provider results cannot overwrite forecasts for a newly select
 test("handles search no-results, errors, dismissal and stale responses", async ({ page }) => {
   let unblock;
   const held = new Promise((resolve) => { unblock = resolve; });
+  const asked = [];
   await mockDashboard(page, { cities: async (route, query) => {
+    asked.push(query);
     if (query === "error") {
       await route.fulfill({ status: 503, json: {} });
       return true;
@@ -593,7 +968,7 @@ test("handles search no-results, errors, dismissal and stale responses", async (
     }
     return false;
   } });
-  const search = page.getByRole("combobox", { name: "Search for a city" });
+  const search = await openPlace(page);
   try {
     await search.fill("x");
     await expect(search).toHaveAttribute("aria-expanded", "false");
@@ -601,6 +976,7 @@ test("handles search no-results, errors, dismissal and stale responses", async (
     await expect(page.getByText("No matching places found.")).toBeVisible();
     await search.press("Escape");
     await expect(search).toHaveAttribute("aria-expanded", "false");
+    await expect(search).toHaveValue("");
     await search.fill("error");
     await expect(page.getByText("Location search is unavailable. Try again.")).toBeVisible();
     await search.fill("slow");
@@ -609,8 +985,14 @@ test("handles search no-results, errors, dismissal and stale responses", async (
     await expect(cityOptions(page)).toHaveCount(2);
     unblock();
     await expect(cityOptions(page)).toHaveCount(2);
-    await page.getByRole("heading", { name: "Weather dashboard" }).click();
-    await expect(search).toHaveAttribute("aria-expanded", "false");
+    await page.locator(".footer").click({ position: { x: 5, y: 5 } });
+    await expect(page.locator("#place-panel")).toBeHidden();
+    // Closing before a search starts means it never does.
+    await (await openPlace(page)).fill("Paris");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#place-panel")).toBeHidden();
+    await page.waitForTimeout(500);
+    expect(asked).not.toContain("Paris");
   } finally {
     unblock();
   }
@@ -637,18 +1019,18 @@ test("shows partial data promptly, retries failed sources and labels cached data
     return false;
   } });
   try {
-    await expect(page.locator("#source-count")).toHaveText("1 reporting");
+    await expectReporting(page, 1);
     await expect(page.locator("#plot")).toBeVisible();
     await expect(page.getByRole("button", { name: "Refresh forecasts" })).toHaveAttribute("aria-busy", "true");
     unblock();
-    await expect(page.getByText("Temporarily unavailable", { exact: true })).toHaveCount(2);
+    await expect(page.locator('#detail-rows [data-status="unavailable"]')).toHaveCount(2);
     phase = "healthy";
     const refresh = page.getByRole("button", { name: "Refresh forecasts" });
     await refresh.click();
     await initialForecast(page);
     phase = "stale";
     await refresh.click();
-    await expect(page.getByText("Cached forecast", { exact: true })).toHaveCount(2);
+    await expect(page.locator('#detail-rows [data-status="stale"]')).toHaveCount(2);
     await initialForecast(page);
   } finally {
     unblock();
@@ -667,23 +1049,23 @@ test("shows the saved forecast with its age on the next visit until fresh ones r
     if (phase === "slow" && source !== "nws") await held;
     return false;
   } });
-  const note = page.locator("#hero-temperature-note");
+  const note = page.locator("#now-note");
   const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("skylens.forecasts.v1"))?.sources.length ?? 0);
   try {
     await initialForecast(page);
-    await expect(note).toHaveText("Average temperature across reporting sources");
+    await expect(note).toHaveText("This hour, across your sources");
     await expect.poll(saved).toBe(3);
 
     phase = "slow";
     await page.clock.setFixedTime(START + 2 * HOUR + 15_000);
     await page.reload();
     await initialForecast(page);
-    await expect(page.locator("#hero-temperature")).toHaveText(/^\d+°F$/);
-    await expect(note).toHaveText("Some saved 2 hr ago · updating…");
-    await expect(page.locator("[data-source=open-meteo] .source-status")).toHaveText("Refreshing…");
+    await expect(page.locator("#now-temperature")).toHaveText(/^\d+°$/);
+    await expect(note).toHaveText("Some saved 2 hr ago, updating…");
+    await expect(card(page, "open-meteo")).toHaveClass(/\bloading\b/);
     unblock();
-    await expect(note).toHaveText("Average temperature across reporting sources");
-    await expect(page.getByText("Forecast available", { exact: true })).toHaveCount(3);
+    await expect(note).toHaveText("This hour, across your sources");
+    await expect(page.locator('#detail-rows [data-status="ok"]')).toHaveCount(3);
     await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("skylens.forecasts.v1")).sources.find(({ id }) => id === "open-meteo").retrievedAt))
       .toBe(START + 2 * HOUR + 15_000);
 
@@ -691,11 +1073,11 @@ test("shows the saved forecast with its age on the next visit until fresh ones r
     phase = "outage";
     await page.clock.setFixedTime(START + 5 * HOUR);
     await page.reload();
-    await expect(page.getByText("Cached forecast", { exact: true })).toHaveCount(3);
-    await expect(note).toHaveText("Saved 5 hr ago · couldn’t update");
+    await expect(page.locator('#detail-rows [data-status="stale"]')).toHaveCount(3);
+    await expect(note).toHaveText("Saved 5 hr ago, couldn’t update");
     phase = "healthy";
-    await expect(page.getByText("Forecast available", { exact: true })).toHaveCount(3);
-    await expect(note).toHaveText("Average temperature across reporting sources");
+    await expect(page.locator('#detail-rows [data-status="ok"]')).toHaveCount(3);
+    await expect(note).toHaveText("This hour, across your sources");
   } finally {
     unblock();
   }
@@ -711,7 +1093,7 @@ test("forgets the saved forecast in a new place, and loads failed sources again 
   const savedLatitude = () => page.evaluate(() => JSON.parse(localStorage.getItem("skylens.forecasts.v1"))?.location.latitude ?? null);
   const refresh = page.getByRole("button", { name: "Refresh forecasts" });
   const chooseLondon = async () => {
-    await page.getByRole("combobox", { name: "Search for a city" }).fill("London");
+    await (await openPlace(page)).fill("London");
     await page.getByRole("option", { name: /London England/ }).click();
   };
   await initialForecast(page);
@@ -719,29 +1101,29 @@ test("forgets the saved forecast in a new place, and loads failed sources again 
 
   down = true;
   await chooseLondon();
-  await expect(page.getByRole("heading", { name: "London, England" })).toBeVisible();
+  await expect(page.locator("#place-button")).toHaveText(/London, England/);
   expect(await savedLatitude()).toBeNull();
   await expect(refresh).toHaveAttribute("aria-busy", "false");
   down = false;
   await refresh.click();
-  await expect(page.locator("#source-count")).toHaveText("2 reporting");
+  await expectReporting(page, 2);
   await expect.poll(savedLatitude).toBe(LONDON.latitude);
 
   // Past the five minutes for which a retry may reuse Open-Meteo's last answer.
   await page.clock.setFixedTime(START + 10 * 60_000);
   down = true;
   await refresh.click();
-  await expect(page.getByText("Cached forecast", { exact: true })).toHaveCount(2);
+  await expect(page.locator('#detail-rows [data-status="stale"]')).toHaveCount(2);
   // Use up the automatic retries, so only choosing the city again can load anything.
   for (let left = 3; left > 0; left--) {
     const before = requests.length;
     await page.clock.fastForward(10_000);
     await expect.poll(() => requests.length).toBe(before + 2);
-    await expect(page.getByText("Cached forecast", { exact: true })).toHaveCount(2);
+    await expect(page.locator('#detail-rows [data-status="stale"]')).toHaveCount(2);
   }
   down = false;
   await chooseLondon();
-  await expect(page.getByText("Forecast available", { exact: true })).toHaveCount(2);
+  await expect(page.locator('#detail-rows [data-status="ok"]')).toHaveCount(2);
 });
 
 test("does not show a saved forecast that is too old", async ({ page }) => {
@@ -755,8 +1137,8 @@ test("does not show a saved forecast that is too old", async ({ page }) => {
   down = true;
   await page.clock.setFixedTime(START + 7 * HOUR);
   await page.reload();
-  await expect(page.getByText("Temporarily unavailable", { exact: true })).toHaveCount(3);
-  await expect(page.locator("#hero-temperature")).toHaveText("—");
+  await expect(page.locator('#detail-rows [data-status="unavailable"]')).toHaveCount(3);
+  await expect(page.locator("#now-condition")).toHaveText("Forecast unavailable");
 });
 
 test("automatically retries an unavailable source until it recovers", async ({ page }) => {
@@ -766,11 +1148,101 @@ test("automatically retries an unavailable source until it recovers", async ({ p
     await route.fulfill({ status: 503, json: {} });
     return true;
   } });
-  const status = page.locator('[data-source="met-norway"] .source-status');
-  await expect(status).toHaveText("Temporarily unavailable");
-  await expect(status).toHaveText("Forecast available");
+  const row = readingRow(page, "met-norway");
+  await expect(row).toHaveAttribute("data-status", "unavailable");
+  await expect(row).toHaveAttribute("data-status", "ok");
   await initialForecast(page);
   expect(metRequests).toBe(2);
+});
+
+test("says when Open-Meteo's daily limit ends, stops asking, and loads it then", async ({ page }) => {
+  await page.clock.install({ time: START + 15_000 });
+  let limited = true;
+  let asked = 0;
+  await mockDashboard(page, { fixedTime: false, forecast: async (route, source) => {
+    if (source !== "open-meteo" || ++asked && !limited) return false;
+    await route.fulfill({ status: 429, json: { error: true }, headers: {
+      "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "retry-after, x-ratelimit-window",
+      "Retry-After": "7200", "X-RateLimit-Window": "86400",
+    } });
+    return true;
+  } });
+  await expectReporting(page, 2);
+  const row = readingRow(page, "open-meteo");
+  const back = /^Daily limit reached, back at \d{1,2}(:\d\d)? [AP]M$/;
+  await expect(row.locator("td:visible")).toHaveText(back);
+  await expect(card(page, "open-meteo").locator(".source-status")).toHaveText(back);
+  expect(asked).toBe(1);
+  await page.clock.runFor(30 * 60_000);
+  expect(asked).toBe(1);
+
+  // Alone, it explains the empty page. Refresh still asks, in case the connection changed.
+  await toggleSource(page, "MET Norway", false);
+  await toggleSource(page, "National Weather Service", false);
+  await expect(page.locator("#empty-title")).toHaveText(back);
+  await expect(page.locator("#now-note")).toHaveText(back);
+  await page.getByRole("button", { name: "Refresh forecasts" }).click();
+  await expect.poll(() => asked).toBe(2);
+  await expect(page.locator("#empty-title")).toHaveText(/^Daily limit reached/);
+  limited = false;
+  await page.clock.runFor(2 * HOUR + 10_000);
+  await expectReporting(page, 1);
+  expect(asked).toBe(3);
+});
+
+test("a new limit replaces the wait for the one before it", async ({ page }) => {
+  await page.clock.install({ time: START + 15_000 });
+  // The automatic reload comes up to 5 seconds after the limit ends. Keep it last.
+  await page.addInitScript(() => { Math.random = () => .99; });
+  let asked = 0;
+  await mockDashboard(page, { fixedTime: false, forecast: async (route, source) => {
+    if (source !== "open-meteo") return false;
+    asked++;
+    await route.fulfill({ status: 429, json: { error: true }, headers: {
+      "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "retry-after", "Retry-After": "7200",
+    } });
+    return true;
+  } });
+  await expectReporting(page, 2);
+  await page.clock.pauseAt(START + 15 * 60_000);
+  const waited = await page.evaluate(() => Date.now());
+  // Another source is switched just after the limit ends, before the automatic reload.
+  await page.clock.runFor(START + 2 * HOUR + 17_500 - waited);
+  expect(asked).toBe(1);
+  await toggleSource(page, "MET Norway", false);
+  await expect.poll(() => asked).toBe(2);
+  await page.clock.runFor(100);
+  await expect(readingRow(page, "open-meteo").locator("td.message")).toHaveText(/^Limit reached/);
+  await page.clock.runFor(60 * 60_000);
+  expect(asked).toBe(2);
+});
+
+test("choosing the same place again asks a limited source again, even with an earlier forecast", async ({ page }) => {
+  await page.clock.install({ time: START + 15_000 });
+  let limited = false;
+  await mockDashboard(page, { fixedTime: false, forecast: async (route, source) => {
+    if (source !== "open-meteo" || !limited) return false;
+    await route.fulfill({ status: 429, json: { error: true }, headers: {
+      "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "retry-after", "Retry-After": "7200",
+    } });
+    return true;
+  } });
+  const chooseLondon = async () => {
+    await (await openPlace(page)).fill("London");
+    await page.getByRole("option", { name: /London England/ }).click();
+  };
+  const row = readingRow(page, "open-meteo");
+  await initialForecast(page);
+  await chooseLondon();
+  await expectReporting(page, 2);
+  limited = true;
+  await page.getByRole("button", { name: "Refresh forecasts" }).click();
+  await expect(row).toHaveAttribute("data-status", "stale");
+  // Past the five minutes for which Open-Meteo's last answer may be reused.
+  await page.clock.runFor(6 * 60_000);
+  limited = false;
+  await chooseLondon();
+  await expect(row).toHaveAttribute("data-status", "ok");
 });
 
 test("loads a failed source again when it is switched back on after its retry was skipped", async ({ page }) => {
@@ -781,15 +1253,14 @@ test("loads a failed source again when it is switched back on after its retry wa
     await route.fulfill({ status: 503, json: {} });
     return true;
   } });
-  const status = page.locator('[data-source="met-norway"] .source-status');
-  const toggle = page.getByRole("switch", { name: "Compare MET Norway" });
-  await expect(status).toHaveText("Temporarily unavailable");
-  await toggle.uncheck();
+  const row = readingRow(page, "met-norway");
+  await expect(row).toHaveAttribute("data-status", "unavailable");
+  await toggleSource(page, "MET Norway", false);
   // The retry comes due while the source is off, so it is skipped.
   await page.clock.fastForward(10_000);
   expect(metRequests).toBe(1);
-  await toggle.check();
-  await expect(status).toHaveText("Forecast available");
+  await toggleSource(page, "MET Norway", true);
+  await expect(row).toHaveAttribute("data-status", "ok");
   expect(metRequests).toBe(2);
 });
 
@@ -806,15 +1277,14 @@ test("keeps a cached forecast when its source is switched back on after a skippe
   await initialForecast(page);
   down = true;
   await page.getByRole("button", { name: "Refresh forecasts" }).click();
-  const status = page.locator('[data-source="met-norway"] .source-status');
-  const toggle = page.getByRole("switch", { name: "Compare MET Norway" });
-  await expect(status).toHaveText("Cached forecast");
-  await toggle.uncheck();
+  const row = readingRow(page, "met-norway");
+  await expect(row).toHaveAttribute("data-status", "stale");
+  await toggleSource(page, "MET Norway", false);
   await page.clock.fastForward(10_000);
   expect(metRequests).toBe(2);
-  await toggle.check();
+  await toggleSource(page, "MET Norway", true);
   await expect.poll(() => metRequests).toBe(3);
-  await expect(status).toHaveText("Cached forecast");
+  await expect(row).toHaveAttribute("data-status", "stale");
 });
 
 test("stops retrying an unavailable source after three attempts", async ({ page }) => {
@@ -826,14 +1296,14 @@ test("stops retrying an unavailable source after three attempts", async ({ page 
     await route.fulfill({ status: 503, json: {} });
     return true;
   } });
-  const status = page.locator('[data-source="met-norway"] .source-status');
+  const row = readingRow(page, "met-norway");
   for (let attempt = 1; attempt <= 4; attempt++) {
     await expect.poll(() => metRequests).toBe(attempt);
-    await expect(status).toHaveText("Temporarily unavailable");
+    await expect(row).toHaveAttribute("data-status", "unavailable");
     await page.clock.fastForward(10_000);
   }
   await page.clock.fastForward(60_000);
-  await expect(status).toHaveText("Temporarily unavailable");
+  await expect(row).toHaveAttribute("data-status", "unavailable");
   expect(metRequests).toBe(4);
   await page.getByRole("button", { name: "Refresh forecasts" }).click();
   await expect.poll(() => metRequests).toBe(5);
@@ -849,11 +1319,13 @@ test("recovers from a total provider outage and unavailable browser storage", as
     await route.fulfill({ status: 503, json: {} });
     return true;
   } });
-  await expect(page.getByText("Forecasts unavailable", { exact: true })).toBeVisible();
-  await expect(page.locator("#hero-temperature")).toHaveText("—");
+  await expect(page.getByText("No source answered", { exact: true })).toBeVisible();
+  await expect(page.locator("#now-condition")).toHaveText("Forecast unavailable");
+  await expect(page.locator(".day").first()).toBeDisabled();
   healthy = true;
-  await page.getByRole("button", { name: "Refresh forecasts" }).click();
+  await page.getByRole("button", { name: "Try again" }).click();
   await initialForecast(page);
+  await openSources(page);
   await page.getByRole("button", { name: "Favorite MET Norway" }).click();
   await expect(page.getByRole("button", { name: "Favorite MET Norway" })).toHaveAttribute("aria-pressed", "true");
 });
@@ -864,13 +1336,16 @@ test("uses device coordinates only after the location button is clicked", async 
   const requests = await mockDashboard(page);
   await initialForecast(page);
   expect(requests.some(request => request.latitude === 42.36)).toBe(false);
+  await openPlace(page);
   await page.getByRole("button", { name: "Use my location" }).click();
-  await expect(page.locator("#hero-location")).toHaveText("Current location");
+  await expect(page.locator("#place-name")).toHaveText("Current location");
   await expect.poll(() => requests.some(request => request.latitude === 42.36)).toBe(true);
   await initialForecast(page);
+  await expect(page.locator("#place-panel")).toBeHidden();
+  await openPlace(page);
   const locationButton = page.getByRole("button", { name: "Use my location" });
   await locationButton.click();
-  await expect(locationButton).toBeEnabled();
+  await expect(page.locator("#place-panel")).toBeHidden();
   await initialForecast(page);
   expect(requests.filter(request => request.latitude === 42.36)).toHaveLength(3);
 });
@@ -892,20 +1367,21 @@ for (const selectCity of [false, true]) {
       } });
     });
     const requests = await mockDashboard(page);
-    await page.getByRole("button", { name: "Use my location" }).click();
-    await expect(page.locator("#hero-location")).toHaveText("Recent device location");
+    await openPlace(page);
+  await page.getByRole("button", { name: "Use my location" }).click();
+    await expect(page.locator("#place-name")).toHaveText("Recent device location");
     await initialForecast(page);
     expect(requests.filter(request => request.latitude === 42.36)).toHaveLength(3);
     if (selectCity) {
-      await page.getByRole("combobox", { name: "Search for a city" }).fill("London");
+      await (await openPlace(page)).fill("London");
       await cityOptions(page).first().click();
     }
     await page.evaluate(() => window.finishLocationCheck());
     if (selectCity) {
-      await expect(page.locator("#hero-location")).toHaveText("London, England");
+      await expect(page.locator("#place-name")).toHaveText("London");
       expect(requests.some(request => request.latitude === 42.5)).toBe(false);
     } else {
-      await expect(page.locator("#hero-location")).toHaveText("Current location");
+      await expect(page.locator("#place-name")).toHaveText("Current location");
       await initialForecast(page);
       expect(requests.filter(request => request.latitude === 42.5)).toHaveLength(3);
     }
@@ -930,17 +1406,18 @@ test("keeps loaded forecasts when a fresh device fix barely moves", async ({ pag
   });
   const requests = await mockDashboard(page);
   await initialForecast(page);
-  const heroTop = async () => (await page.locator(".hero").boundingBox()).y;
-  const before = await heroTop();
+  const stripTop = async () => (await page.locator("#day-strip").boundingBox()).y;
+  const before = await stripTop();
+  await openPlace(page);
   await page.getByRole("button", { name: "Use my location" }).click();
-  await expect(page.locator("#hero-location")).toHaveText("Recent device location");
+  await expect(page.locator("#place-name")).toHaveText("Recent device location");
   await expect(page.locator("#geo-status")).toHaveText("Checking your current position…");
   await expect(page.locator("#geo-status")).toBeVisible();
-  expect(await heroTop()).toBe(before);
+  expect(await stripTop()).toBe(before);
   await initialForecast(page);
   const count = requests.length;
   await page.evaluate(() => window.finishLocationCheck());
-  await expect(page.locator("#hero-location")).toHaveText("Current location");
+  await expect(page.locator("#place-name")).toHaveText("Current location");
   await expect(page.locator("#geo-status")).toHaveText("");
   await initialForecast(page);
   expect(requests).toHaveLength(count);
@@ -960,15 +1437,16 @@ for (const permission of ["granted", "prompt"]) {
     }, permission);
     const requests = await mockDashboard(page);
     await initialForecast(page);
-    await page.getByRole("button", { name: "Use my location" }).click();
+    await openPlace(page);
+  await page.getByRole("button", { name: "Use my location" }).click();
     if (permission === "granted") {
-      await expect(page.locator("#hero-location")).toHaveText("Recent device location");
+      await expect(page.locator("#place-name")).toHaveText("Recent device location");
       await expect(page.locator("#geo-status")).toHaveText("Checking your current position…");
       await initialForecast(page);
       const count = requests.length;
       expect(requests.filter(request => request.latitude === 42.36)).toHaveLength(3);
       await page.evaluate(() => window.finishLocationCheck());
-      await expect(page.locator("#hero-location")).toHaveText("Current location");
+      await expect(page.locator("#place-name")).toHaveText("Current location");
       await expect(page.locator("#geo-status")).toHaveText("");
       expect(requests).toHaveLength(count);
     } else {
@@ -976,7 +1454,7 @@ for (const permission of ["granted", "prompt"]) {
       await expect.poll(() => page.evaluate(() => localStorage.getItem("skylens.device-fix.v1"))).toBeNull();
       expect(requests.some(request => request.latitude === 42.36)).toBe(false);
       await page.evaluate(() => window.finishLocationCheck());
-      await expect(page.locator("#hero-location")).toHaveText("Current location");
+      await expect(page.locator("#place-name")).toHaveText("Current location");
       await expect.poll(() => requests.some(request => request.latitude === 42.362)).toBe(true);
     }
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("skylens.device-fix.v1")));
@@ -984,7 +1462,7 @@ for (const permission of ["granted", "prompt"]) {
   });
 }
 
-test("location errors float without moving the page and can be dismissed", async ({ page }) => {
+test("location errors show in the place panel without moving the page", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "geolocation", { value: {
       getCurrentPosition(_success, failure) { failure({ code: 1 }); },
@@ -992,18 +1470,17 @@ test("location errors float without moving the page and can be dismissed", async
   });
   await mockDashboard(page);
   await initialForecast(page);
-  const heroTop = async () => (await page.locator(".hero").boundingBox()).y;
-  const before = await heroTop();
+  const stripTop = async () => (await page.locator("#day-strip").boundingBox()).y;
+  const before = await stripTop();
+  await openPlace(page);
   await page.getByRole("button", { name: "Use my location" }).click();
   await expect(page.locator("#geo-status")).toHaveText("Location access was denied. Search for a city instead.");
-  expect(await heroTop()).toBe(before);
+  expect(await stripTop()).toBe(before);
   await page.keyboard.press("Escape");
+  await expect(page.locator("#place-panel")).toBeHidden();
+  await openPlace(page);
   await expect(page.locator("#geo-status")).toBeHidden();
-  await page.getByRole("button", { name: "Use my location" }).click();
-  await expect(page.locator("#geo-status")).toBeVisible();
-  await page.locator("h1").click();
-  await expect(page.locator("#geo-status")).toBeHidden();
-  expect(await heroTop()).toBe(before);
+  await expect(page.getByRole("button", { name: "Use my location" })).toBeEnabled();
 });
 
 test("navigation and source links work, with no automated accessibility violations", async ({ page }) => {
@@ -1011,12 +1488,16 @@ test("navigation and source links work, with no automated accessibility violatio
   await initialForecast(page);
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
-  await expect(page.getByRole("navigation", { name: "Dashboard" })).toHaveCount(0);
   await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skylens" })).toBeFocused();
   await page.getByRole("link", { name: "Skylens" }).click();
   await expect(page).toHaveURL(/#overview$/);
   await expect(page.getByRole("link", { name: "MET Norway" })).toHaveAttribute("href", "https://www.met.no/en");
-  await page.getByRole("combobox", { name: "Search for a city" }).fill("London");
+  const audit = () => new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+  expect((await audit()).violations).toEqual([]);
+  await metric(page, "Precipitation").click();
+  expect((await audit()).violations, "Precipitation").toEqual([]);
+  await (await openPlace(page)).fill("London");
   await expect(cityOptions(page)).toHaveCount(2);
   const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
   expect(result.violations).toEqual([]);
@@ -1026,118 +1507,109 @@ test("controls dim while pressed and recover on release", async ({ page }) => {
   await mockDashboard(page);
   await initialForecast(page);
   const opacity = (locator) => locator.evaluate((node) => getComputedStyle(node).opacity);
-  const star = page.locator(".star-button").first();
-  for (const [target, dims] of [
-    [page.locator("#theme-toggle"), page.locator("#theme-toggle")],
-    [star, star],
-    [page.locator(".switch").first(), page.locator(".switch .track").first()],
-  ]) {
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  const star = page.locator(".star").first();
+  const pressed = async (target, dims) => {
     await target.hover();
     expect(await opacity(dims)).toBe("1");
     await page.mouse.down();
     expect(await opacity(dims)).toBe("0.6");
     // Releasing elsewhere cancels the click.
-    await page.mouse.move(0, 0);
+    await page.mouse.move(700, 600);
     await page.mouse.up();
     expect(await opacity(dims)).toBe("1");
-  }
+  };
+  await pressed(settings, settings);
+  await openSources(page);
+  await pressed(star, star);
+  await pressed(page.locator("#source-list .switch").first(), page.locator("#source-list .track").first());
 });
 
-test("fits narrow screens and keeps source controls and horizontal table scrolling usable", async ({ page }) => {
+test("fits narrow screens and keeps source controls usable", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 775 });
   await mockDashboard(page);
   await initialForecast(page);
-  const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-  expect(hasOverflow).toBe(false);
-  const table = page.getByRole("region", { name: "Scrollable forecast table" });
-  expect(await table.evaluate((element) => element.clientWidth < element.scrollWidth)).toBe(true);
-  await table.focus();
-  await table.press("ArrowRight");
-  await expect.poll(() => table.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
-  await page.getByRole("switch", { name: "Compare Open-Meteo" }).uncheck();
-  await expect(page.locator("#source-count")).toHaveText("2 reporting");
+  const overflow = () => page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(await overflow()).toBe(false);
+  await expect(page.getByRole("button", { name: "3 sources" })).toBeInViewport();
+  const dialog = await openSources(page);
+  await expect.poll(() => dialog.boundingBox()).toEqual({ x: 0, y: 0, width: 320, height: 775 });
+  await dialog.getByRole("switch", { name: "Compare Open-Meteo" }).uncheck();
+  await expectReporting(page, 2);
   await page.getByRole("button", { name: "Favorite MET Norway" }).click();
-  await page.getByRole("button", { name: "Compare favorites only" }).click();
-  await expect(page.locator("#source-count")).toHaveText("1 reporting");
+  await dialog.getByRole("switch", { name: "Compare favorites only" }).check();
+  await expectReporting(page, 1);
+  await closeSources(page);
+  await openSettings(page);
+  expect(await overflow()).toBe(false);
 });
 
-
-test("dark mode follows system preference and remembers a manual choice", async ({ page }) => {
-  await page.emulateMedia({ colorScheme: "dark" });
-  await mockDashboard(page);
-  await initialForecast(page);
-  const root = page.locator("html");
-  const toggle = page.getByRole("button", { name: "Dark mode", exact: true });
-  await expect(root).toHaveAttribute("data-theme", "dark");
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(root).toHaveCSS("background-color", "rgb(18, 16, 25)");
-  await page.emulateMedia({ colorScheme: "light" });
-  await expect(root).toHaveAttribute("data-theme", "light");
-  await toggle.focus();
-  await page.keyboard.press("Space");
-  await expect(root).toHaveAttribute("data-theme", "dark");
-  await page.reload();
-  await initialForecast(page);
-  await expect(root).toHaveAttribute("data-theme", "dark");
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await page.emulateMedia({ colorScheme: "dark" });
-  await toggle.click();
-  await page.reload();
-  await initialForecast(page);
-  await expect(root).toHaveAttribute("data-theme", "light");
-});
-
-const THEME_LABELS = { light: "Daylight", sand: "Sand", mist: "Mist", dark: "Dusk", midnight: "Midnight", forest: "Forest" };
-async function chooseTheme(page, id) {
-  await page.getByRole("button", { name: "Color theme" }).click();
-  await page.getByRole("menuitemradio", { name: THEME_LABELS[id] }).click();
+const THEME_LABELS = { coast: "Clear Coast", snow: "First Snow", golden: "Golden Hour", aurora: "Northern Lights", storm: "Thunderstorm", moon: "Full Moon" };
+async function chooseTheme(page, name) {
+  const settings = await openSettings(page);
+  await settings.getByRole("button", { name, exact: true }).click();
+  await expect(settings.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
 }
 
-test("theme picker offers two extra light and dark themes and remembers each mode's choice", async ({ page }) => {
+test("the theme follows the system until one is chosen, then remembers it", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await mockDashboard(page);
+  await initialForecast(page);
+  const root = page.locator("html");
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await expect(root).toHaveCSS("background-color", "rgb(8, 18, 34)");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(root).toHaveAttribute("data-theme", "light");
+  await chooseTheme(page, "Northern Lights");
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await page.reload();
+  await initialForecast(page);
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await chooseTheme(page, "Clear Coast");
+  await page.reload();
+  await initialForecast(page);
+  await expect(root).toHaveAttribute("data-theme", "light");
+});
+
+test("settings offers six themes and applies each at once", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "light" });
   await mockDashboard(page);
   await initialForecast(page);
   const root = page.locator("html");
-  const button = page.getByRole("button", { name: "Color theme" });
-  const menu = page.getByRole("menu", { name: "Color theme" });
-  await expect(menu).toBeHidden();
-  await button.click();
-  await expect(button).toHaveAttribute("aria-expanded", "true");
-  await expect(menu.getByRole("group", { name: "Light" }).getByRole("menuitemradio")).toHaveText(["Daylight", "Sand", "Mist"]);
-  await expect(menu.getByRole("group", { name: "Dark" }).getByRole("menuitemradio")).toHaveText(["Dusk", "Midnight", "Forest"]);
-  await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveText("Daylight");
-  await expect(root).not.toHaveAttribute("data-palette", /.*/);
-  await page.keyboard.press("Escape");
-  await expect(menu).toBeHidden();
-  await expect(button).toBeFocused();
-
-  await chooseTheme(page, "sand");
-  await expect(menu).toBeHidden();
-  await expect(root).toHaveAttribute("data-theme", "light");
-  await expect(root).toHaveAttribute("data-palette", "sand");
-  await expect(root).toHaveCSS("background-color", "rgb(248, 243, 234)");
-
-  await chooseTheme(page, "forest");
-  await expect(root).toHaveAttribute("data-theme", "dark");
-  await expect(root).toHaveAttribute("data-palette", "forest");
-  await expect(page.getByRole("button", { name: "Dark mode", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(root).toHaveCSS("background-color", "rgb(12, 21, 16)");
-
-  await page.getByRole("button", { name: "Dark mode", exact: true }).click();
-  await expect(root).toHaveAttribute("data-palette", "sand");
+  const settings = await openSettings(page);
+  const themes = settings.getByRole("group", { name: "Theme" }).getByRole("button");
+  await expect(themes).toHaveText(Object.values(THEME_LABELS));
+  await expect(settings.locator('.theme[aria-pressed="true"]')).toHaveText("Clear Coast");
+  for (const [id, background] of Object.entries({
+    snow: "rgb(245, 248, 250)", storm: "rgb(18, 20, 24)", golden: "rgb(255, 248, 241)", moon: "rgb(0, 0, 0)",
+  })) {
+    await themes.filter({ hasText: THEME_LABELS[id] }).click();
+    await expect(root).toHaveAttribute("data-palette", id);
+    await expect(root).toHaveCSS("background-color", background);
+    await expect(settings).toBeVisible();
+  }
   await page.reload();
   await initialForecast(page);
-  await expect(root).toHaveAttribute("data-palette", "sand");
-  await page.getByRole("button", { name: "Dark mode", exact: true }).click();
-  await expect(root).toHaveAttribute("data-palette", "forest");
-
-  await chooseTheme(page, "mist");
-  await expect(root).toHaveCSS("background-color", "rgb(238, 245, 247)");
-  await chooseTheme(page, "midnight");
-  await expect(root).toHaveCSS("background-color", "rgb(10, 16, 32)");
-  await chooseTheme(page, "dark");
+  await expect(root).toHaveAttribute("data-palette", "moon");
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#000");
+  await chooseTheme(page, "Northern Lights");
   await expect(root).not.toHaveAttribute("data-palette", /.*/);
-  await expect(root).toHaveCSS("background-color", "rgb(18, 16, 25)");
+});
+
+test("only the shown theme's picture loads, and a theme saved from the old set falls back to the default", async ({ page }) => {
+  const pictures = [];
+  page.on("request", (request) => { if (/theme-\w+\.svg/.test(request.url())) pictures.push(new URL(request.url()).pathname); });
+  await page.addInitScript(() => localStorage.setItem("skylens.palette.light", "sand"));
+  await page.emulateMedia({ colorScheme: "light" });
+  await mockDashboard(page);
+  await initialForecast(page);
+  await expect(page.locator("html")).not.toHaveAttribute("data-palette", /.*/);
+  await openSettings(page);
+  await expect(page.locator('.theme[aria-pressed="true"]')).toHaveText("Clear Coast");
+  expect([...new Set(pictures)]).toEqual(["/assets/theme-coast.svg"]);
 });
 
 test("switching themes cross-fades the whole page, but not on first load or with reduced motion", async ({ page }) => {
@@ -1156,69 +1628,72 @@ test("switching themes cross-fades the whole page, but not on first load or with
   const transitions = () => page.evaluate(() => window.viewTransitions);
   expect(await transitions()).toBe(0);
 
-  await chooseTheme(page, "midnight");
-  await expect(root).toHaveAttribute("data-palette", "midnight");
+  await chooseTheme(page, "Full Moon");
+  await expect(root).toHaveAttribute("data-palette", "moon");
   expect(await transitions()).toBe(1);
-  await page.getByRole("button", { name: "Dark mode", exact: true }).click();
+  await chooseTheme(page, "First Snow");
   await expect(root).toHaveAttribute("data-theme", "light");
   expect(await transitions()).toBe(2);
 
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
-  await chooseTheme(page, "sand");
-  await expect(root).toHaveAttribute("data-palette", "sand");
+  await chooseTheme(page, "Golden Hour");
+  await expect(root).toHaveAttribute("data-palette", "golden");
   expect(await transitions()).toBe(2);
 });
 
-test("theme menu works from the keyboard and closes on an outside click", async ({ page }) => {
-  await page.emulateMedia({ colorScheme: "light" });
+test("panels work from the keyboard, close one another, and close on an outside click", async ({ page }) => {
   await mockDashboard(page);
   await initialForecast(page);
-  const button = page.getByRole("button", { name: "Color theme" });
-  const menu = page.getByRole("menu", { name: "Color theme" });
+  const button = page.getByRole("button", { name: "Settings", exact: true });
+  const settings = page.locator("#settings-panel");
   await button.focus();
-  await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("menuitemradio", { name: "Daylight" })).toBeFocused();
-  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await expect(page.locator("html")).toHaveAttribute("data-palette", "sand");
+  await expect(settings).toBeVisible();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Close settings" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
   await expect(button).toBeFocused();
   await button.click();
-  await expect(page.getByRole("menuitemradio", { name: "Sand" })).toBeFocused();
-  await page.locator("h1").click();
-  await expect(menu).toBeHidden();
+  await page.locator("#place-button").click();
+  await expect(settings).toBeHidden();
+  await expect(placeSearch(page)).toBeFocused();
+  await page.locator("#comparison").click({ position: { x: 5, y: 5 } });
+  await expect(page.locator("#place-panel")).toBeHidden();
 });
 
 test("every theme passes accessibility checks", async ({ page }) => {
+  test.setTimeout(90_000);
   await page.emulateMedia({ colorScheme: "light" });
   await mockDashboard(page);
   await initialForecast(page);
-  for (const theme of Object.keys(THEME_LABELS)) {
+  for (const theme of Object.values(THEME_LABELS)) {
+    const audit = async (what) => {
+      await page.evaluate(() => Promise.allSettled(document.getAnimations().filter(({ effect }) => effect.getTiming().iterations !== Infinity).map((animation) => animation.finished)));
+      const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+      expect(result.violations, `${theme}, ${what}`).toEqual([]);
+    };
     await chooseTheme(page, theme);
-    await page.getByRole("button", { name: "Color theme" }).click();
-    await page.evaluate(() => Promise.allSettled(document.getAnimations().map(animation => animation.finished)));
-    const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-    expect(result.violations, theme).toEqual([]);
+    // A broken picture shows nothing and reports no error, so try to open it.
+    await page.evaluate(() => {
+      const picture = new Image();
+      picture.src = getComputedStyle(document.querySelector(".band"), "::before").backgroundImage.slice(5, -2);
+      return picture.decode();
+    });
+    await openSettings(page);
+    await audit("settings");
     await page.keyboard.press("Escape");
+    await metric(page, "Precipitation").click();
+    await audit("precipitation");
+    await metric(page, "Temp").click();
+    await openSources(page);
+    await audit("sources");
+    await closeSources(page);
   }
 });
 
-test("dark mode keeps popovers accessible and fits a narrow screen", async ({ page }) => {
-  await page.emulateMedia({ colorScheme: "dark" });
-  await mockDashboard(page);
-  await initialForecast(page);
-  await page.getByRole("combobox", { name: "Search for a city" }).fill("London");
-  await expect(cityOptions(page)).toHaveCount(2);
-  const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-  expect(result.violations).toEqual([]);
-  await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Choose forecast date", exact: true }).click();
-  await expect(page.locator("#forecast-calendar")).toHaveCSS("background-color", "rgb(28, 25, 38)");
-  await page.setViewportSize({ width: 320, height: 775 });
-  await expect(page.getByRole("button", { name: "Dark mode", exact: true })).toBeInViewport();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
-});
-
-test("dark mode works when local storage is blocked", async ({ page }) => {
+test("themes work when local storage is blocked", async ({ page }) => {
   await page.addInitScript(() => {
     Storage.prototype.getItem = () => { throw new Error("Storage blocked"); };
     Storage.prototype.setItem = () => { throw new Error("Storage blocked"); };
@@ -1226,6 +1701,6 @@ test("dark mode works when local storage is blocked", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "light" });
   await mockDashboard(page);
   await initialForecast(page);
-  await page.getByRole("button", { name: "Dark mode", exact: true }).click();
+  await chooseTheme(page, "Northern Lights");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 });

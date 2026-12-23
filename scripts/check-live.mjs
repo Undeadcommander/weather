@@ -93,8 +93,8 @@ const main = await fetchApp("/");
 assert.equal(main.status, 200);
 assert.match(main.headers.get("content-security-policy"), /connect-src 'self'/);
 const markup = await main.text();
-assert.match(markup, /Weather dashboard/);
-for (const pathname of ["/app.js", "/styles.css", "/assets/clouds.webp", "/assets/dm-sans.woff2", "/assets/icon.svg"]) {
+assert.match(markup, /<title>Skylens/);
+for (const pathname of ["/app.js", "/styles.css", "/assets/theme-coast.svg", "/assets/dm-sans.woff2", "/assets/icon.svg"]) {
   const head = await fetchApp(pathname, { method: "HEAD" });
   assert.equal(head.status, 200, pathname);
   const etag = head.headers.get("etag");

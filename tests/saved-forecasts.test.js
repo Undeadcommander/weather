@@ -55,7 +55,7 @@ test("the note gives the oldest shown age only when a forecast is old", () => {
   assert.equal(savedNote([], true, NOW), null);
   assert.equal(savedNote([ok(NOW - 3 * HOUR)], true, NOW), null);
   assert.equal(savedNote([old(5)], true, NOW), null);
-  assert.equal(savedNote([old(25), old(12)], true, NOW), "Saved 25 min ago · updating…");
-  assert.equal(savedNote([old(125), old(12)], false, NOW), "Saved 2 hr ago · couldn’t update");
-  assert.equal(savedNote([old(125), ok()], true, NOW), "Some saved 2 hr ago · updating…");
+  assert.equal(savedNote([old(25), old(12)], true, NOW), "Saved 25 min ago, updating…");
+  assert.equal(savedNote([old(125), old(12)], false, NOW), "Saved 2 hr ago, couldn’t update");
+  assert.equal(savedNote([old(125), ok()], true, NOW), "Some saved 2 hr ago, updating…");
 });

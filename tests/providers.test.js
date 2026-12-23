@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { HOUR } from "../shared/weather.js";
 import { fetchBrightSky, normalizeBrightSky } from "../shared/bright-sky.js";
+import { fetchBrowserForecast, findBrowserLocations } from "../shared/browser-providers.js";
 import { fetchOpenMeteo, normalizeOpenMeteo } from "../shared/open-meteo.js";
 import { anySignal, createConcurrencyLimiter, createRequestCache } from "../shared/request-cache.js";
 import { createApp } from "../server/app.js";
@@ -785,6 +786,27 @@ test("createConcurrencyLimiter releases slots on synchronous throw and evicts ca
   assert.equal(ranAborted, false);
 });
 
+test("fetchOpenMeteo reports when a limit ends and doesn't ask again before then", async (context) => {
+  const original = globalThis.fetch;
+  context.after(() => { globalThis.fetch = original; });
+  let calls = 0;
+  const ask = (id, headers) => {
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response("{}", { status: 429, headers });
+    };
+    return fetchOpenMeteo({ latitude: 21, longitude: 34 }, undefined, { id }, { fresh: true }).then(assert.fail, (error) => error);
+  };
+  const daily = await ask("limit-daily", { "Retry-After": "27495", "X-RateLimit-Window": "86400" });
+  assert.equal(calls, 1);
+  assert.equal(daily.daily, true);
+  assert.ok(Math.abs(daily.retryAt - Date.now() - 27_495_000) < 2_000);
+  assert.equal((await ask("limit-hourly", { "Retry-After": "900", "X-RateLimit-Window": "3600" })).daily, false);
+  // An unreadable or absurd time is an ordinary failure.
+  assert.equal((await ask("limit-odd", { "Retry-After": "soon" })).retryAt, undefined);
+  assert.equal((await ask("limit-far", { "Retry-After": "9999999" })).retryAt, undefined);
+});
+
 test("fetchOpenMeteo aborts promptly during 429 backoff without holding the slot", async (context) => {
   const original = globalThis.fetch;
   context.after(() => { globalThis.fetch = original; });
@@ -849,4 +871,18 @@ test("createApp includes configured inline script hashes in CSP script-src", asy
   });
   const response = await request(app, "/");
   assert.match(response.headers.get("Content-Security-Policy"), /script-src 'self' 'sha256-testHashValue=';/);
+});
+
+test("browsers wait 10 seconds for providers on slow connections, servers less", async (context) => {
+  const waits = [];
+  context.mock.method(AbortSignal, "timeout", (ms) => { waits.push(ms); return new AbortController().signal; });
+  context.mock.method(globalThis, "fetch", async () => { throw new Error("offline"); });
+  const point = { latitude: 1, longitude: 2 };
+  for (const source of ["met-norway", "nws"]) await assert.rejects(fetchBrowserForecast(source, point));
+  await assert.rejects(findBrowserLocations("Oslo"));
+  assert.deepEqual(waits.splice(0), [10_000, 10_000, 10_000]);
+  const options = { fetcher: globalThis.fetch, now: START };
+  for (const source of ["met-norway", "nws"]) await assert.rejects(getForecast(source, { latitude: "1", longitude: "2" }, options));
+  await assert.rejects(findLocations("Oslo", options));
+  assert.deepEqual(waits, [4500, 6500, 3500]);
 });

@@ -3,13 +3,18 @@ import { fetchBrightSky } from "../shared/bright-sky.js";
 import { fetchOpenMeteo } from "../shared/open-meteo.js";
 import { fetchBrowserForecast, findBrowserLocations } from "../shared/browser-providers.js";
 import {
-  METRICS, atHour, averageReading, compareSources, conditionInfo, currentSummary, dateChoices, dateKey, detailLabel,
-  displayNumber, formatGap, formatValue, gapAtHour, hourLabel, locationLabel,
-  hasSnow, normalizePreferences, samePlace, snowForecast, timesForDay,
+  METRICS, REGIONS, atHour, averageReading, compareSources, currentSummary, dateChoices, dateKey, dayOverview,
+  detailLabel, displayNumber, formatValue, hourLabel, lineSlots, localHour, locationLabel, normalizePreferences,
+  precipitation, regionCovers, samePlace, spread, timesForDay, widestGap,
 } from "./model.js";
-import { packForecasts, savedNote, unpackForecasts, usable } from "./saved-forecasts.js";
+import { ageLabel, packForecasts, savedNote, unpackForecasts, usable } from "./saved-forecasts.js";
+import { $, lineKey, setIcon, text } from "./dom.js";
 import { createChart } from "./chart.js";
-import { createDatePicker } from "./calendar.js";
+import { createDayStrip } from "./day-strip.js";
+import { createPopover } from "./popover.js";
+import { createReadings } from "./readings.js";
+import { createStrips } from "./strips.js";
+import { createSourcesPanel } from "./sources-panel.js";
 import { initializeTheme } from "./theme.js";
 
 initializeTheme();
@@ -17,8 +22,6 @@ initializeTheme();
 const STORE_KEY = "skylens.preferences.v1";
 const STATIC_HOSTING = typeof __SKYLENS_STATIC__ !== "undefined" && __SKYLENS_STATIC__;
 const US_COVERAGE = new Set(["US", "PR", "GU", "VI", "AS", "MP", "UM"]);
-const fields = Object.fromEntries([...document.querySelectorAll("[id]")].map((node) => [node.id, node]));
-const $ = (id) => fields[id];
 
 function readPreferences() {
   try {
@@ -33,13 +36,16 @@ function readPreferences() {
 
 const preferences = readPreferences();
 const FORECASTS_KEY = "skylens.forecasts.v1";
-const state = { day: null, metric: "temp", time: null, results: readForecasts(), pending: new Map(), retries: new Map() };
+// time is the chosen hour; hover the one under the pointer, which shows instead while there is one.
+const state = {
+  day: null, metric: "temp", time: null, hover: null, pinned: null, pointed: null,
+  results: readForecasts(), pending: new Map(), retries: new Map(),
+};
 // Upper-bound delays before each automatic retry; each is jittered to 75–100% of its value so
 // sources that failed together do not all retry at the same moment.
 const RETRY_DELAYS = [2_000, 5_000, 10_000];
 let resultVersion = 0;
 let view;
-let hourSignature = "";
 
 function persist() {
   try {
@@ -63,7 +69,7 @@ const whenIdle = window.requestIdleCallback ?? ((run) => setTimeout(run, 200));
 function saveForecasts() {
   unsavedForecasts = false;
   whenIdle(() => {
-    const ids = inComparison().sort((a, b) => sourceRank(a) - sourceRank(b)).map(({ id }) => id);
+    const ids = inComparison().map(({ id }) => id);
     const packed = packForecasts(ids, state.results, preferences.location, Date.now());
     if (!packed) return;
     try {
@@ -80,29 +86,8 @@ function forgetForecasts() {
   } catch {}
 }
 
-function text(tag, value, className) {
-  const element = document.createElement(tag);
-  element.textContent = value;
-  if (className) element.className = className;
-  return element;
-}
-
-function icon(name) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  const use = document.createElementNS(svg.namespaceURI, "use");
-  svg.setAttribute("class", "icon");
-  svg.setAttribute("aria-hidden", "true");
-  use.setAttribute("href", `#icon-${name}`);
-  svg.append(use);
-  return svg;
-}
-
 function announce(message) {
   $("announcement").textContent = message;
-}
-
-function swatch() {
-  return text("span", "", "swatch");
 }
 
 function canReport(source) {
@@ -122,203 +107,120 @@ function isPending(active) {
   return active.some(({ id }) => state.pending.has(id));
 }
 
-const sourceCards = new Map();
-const sourcePriority = ["nws", "open-meteo", "met-norway", "ecmwf", "gfs", "ukmo"];
-const sourceRank = ({ id }) => {
-  const rank = sourcePriority.indexOf(id);
-  return rank < 0 ? sourcePriority.length : rank;
-};
-const listedSources = [...SOURCES].sort((a, b) => sourceRank(a) - sourceRank(b));
-const cards = [];
-for (const source of listedSources) {
-  const card = text("li", "", "source-card");
-  card.dataset.source = source.id;
-  const mark = text("span", "", "source-mark");
-  mark.append(icon(source.icon));
-  const group = document.createElement("div");
-  const title = text("p", source.name, "source-name");
-  title.title = source.coverage;
-  const status = text("p", "", "source-status");
-  group.append(title, status);
-  const actions = text("div", "", "source-actions");
-  const favorite = text("button", "", "star-button");
-  favorite.type = "button";
-  favorite.setAttribute("aria-label", `Favorite ${source.name}`);
-  favorite.append(icon("star"));
-  const toggle = text("label", "", "switch");
-  const switchInput = document.createElement("input");
-  switchInput.type = "checkbox";
-  switchInput.setAttribute("role", "switch");
-  switchInput.setAttribute("aria-label", `Compare ${source.name}`);
-  toggle.append(switchInput, text("span", "", "track"));
-  actions.append(favorite, toggle);
-  card.append(mark, group, actions);
-  cards.push(card);
-  sourceCards.set(source.id, { card, status, favorite, switchInput });
+// Device positions have no city or country, only a label such as "Current location".
+function placeName() {
+  const { name, country, countryCode } = preferences.location;
+  return country || countryCode ? name : "your location";
+}
 
-  switchInput.addEventListener("change", () => {
-    preferences.enabled = switchInput.checked
-      ? [...preferences.enabled, source.id]
-      : preferences.enabled.filter((id) => id !== source.id);
-    persist();
+// Says when a provider's limit ends, in the device's own time, or null when it isn't worth saying.
+// To the nearest five minutes, so that sources with the same limit say the same.
+function limitNote({ retryAt, daily }) {
+  if (!(retryAt - Date.now() > 3 * 60_000)) return null;
+  return `${daily ? "Daily limit" : "Limit"} reached, back at ${hourLabel(Math.round(retryAt / (5 * 60_000)) * 5 * 60_000)}`;
+}
+
+// The same note when every source waits for a limit. Most sources come through Open-Meteo, so they
+// reach it together.
+function sharedLimit(active) {
+  const notes = active.map(({ id }) => sourceStatus(id).message);
+  return notes.length && notes.every(Boolean) ? notes[0] : null;
+}
+
+// What a switched-on source is doing. Only lasting problems get a note in the sources panel: a note
+// for every quick load would push the list around.
+function sourceStatus(id) {
+  const result = state.results.get(id);
+  const loading = state.pending.has(id);
+  if (preferences.favoritesOnly && !preferences.favorites.includes(id)) return { status: "filtered", note: "Not a favorite", short: "" };
+  if (!canReport(id) || result?.status === "unsupported") {
+    return { status: "outside", note: `Doesn’t cover ${placeName()}`, short: "Not covered here" };
+  }
+  const limit = result?.status === "unavailable" && !loading && limitNote(result);
+  if (limit) return { status: "unavailable", loading, note: limit, short: "", message: limit };
+  if (result?.status === "unavailable") {
+    return { status: "unavailable", loading, note: loading ? "Trying again…" : "Unavailable right now", short: loading ? "Trying again…" : "Unavailable" };
+  }
+  if (!result) return { status: "loading", loading: true, note: "", short: "Loading…" };
+  if (!view.availableSources.has(id)) {
+    const missing = `No ${METRICS[state.metric].label} this day`;
+    return { status: "missing", loading, note: missing, short: "" };
+  }
+  const age = Date.now() - result.retrievedAt;
+  const saved = result.stale ? age >= 10 * 60_000 ? `Saved ${ageLabel(age)}` : "Saved" : "";
+  return { status: result.stale ? "stale" : "ok", loading, note: loading ? "" : saved, short: loading ? "" : saved };
+}
+
+// Every source that may report for the place. Some cover only part of their region, and say so when asked.
+function areaSources() {
+  return SOURCES.filter((source) => canReport(source.id) && state.results.get(source.id)?.status !== "unsupported" &&
+    regionCovers(REGIONS.find(({ id }) => id === source.region), preferences.location)).map(({ id }) => id);
+}
+
+// The sources "Include all" switched on, and the choice before it, which can be brought back until
+// something else is chosen.
+let included = new Set();
+let beforeInclude = null;
+
+function enable(ids) {
+  preferences.enabled = ids;
+  preferences.slots = lineSlots(ids, preferences.slots);
+  persist();
+}
+
+const updateSourcesPanel = createSourcesPanel({
+  onToggle({ id }, on) {
+    included.delete(id);
+    beforeInclude = null;
+    enable(on ? [...preferences.enabled, id] : preferences.enabled.filter((other) => other !== id));
     loadForecasts();
-  });
-  favorite.addEventListener("click", () => {
-    const wasFavorite = preferences.favorites.includes(source.id);
-    preferences.favorites = wasFavorite
-      ? preferences.favorites.filter((id) => id !== source.id)
-      : [...preferences.favorites, source.id];
+  },
+  onIncludeAll() {
+    if (beforeInclude) {
+      preferences.favoritesOnly = beforeInclude.favoritesOnly;
+      enable(beforeInclude.enabled);
+      included.clear();
+      beforeInclude = null;
+      announce("Your earlier sources are back.");
+    } else {
+      const { enabled, favoritesOnly } = preferences;
+      included = new Set(areaSources().filter((id) => !enabled.includes(id)));
+      beforeInclude = { enabled, favoritesOnly };
+      // The filter would hide what was just switched on.
+      preferences.favoritesOnly = false;
+      enable([...enabled, ...included]);
+      announce("All sources in your area are on.");
+    }
+    loadForecasts();
+  },
+  onFavorite({ id, name }) {
+    const wasFavorite = preferences.favorites.includes(id);
+    preferences.favorites = wasFavorite ? preferences.favorites.filter((other) => other !== id) : [...preferences.favorites, id];
     persist();
     // Favorites only change which sources compare while the favorites filter is on.
     if (preferences.favoritesOnly) loadForecasts();
-    else paintFavorite(source.id);
-    announce(wasFavorite ? `${source.name} removed from favorites.` : `${source.name} added to favorites.`);
-  });
-}
-$("source-list").append(...cards);
+    else renderSources();
+    announce(wasFavorite ? `${name} removed from favorites.` : `${name} added to favorites.`);
+  },
+  onFavoritesOnly(on) {
+    beforeInclude = null;
+    preferences.favoritesOnly = on;
+    persist();
+    loadForecasts();
+  },
+});
 
-function updateScrollIndicator() {
-  const list = $("source-list");
-  const wrap = list.parentElement;
-  const track = $("source-scroll-track");
-  const thumb = $("source-scroll-thumb");
-  const { scrollHeight, clientHeight, scrollTop } = list;
-
-  const hasOverflow = scrollHeight > clientHeight + 1;
-  const atBottom = scrollTop + clientHeight >= scrollHeight - 1;
-  const showOverflow = hasOverflow && !atBottom;
-  list.classList.toggle("has-overflow", showOverflow);
-  if (wrap) wrap.classList.toggle("has-overflow", showOverflow);
-
-  if (track && thumb) {
-    track.style.opacity = hasOverflow ? "1" : "0";
-    track.style.pointerEvents = hasOverflow ? "auto" : "none";
-    if (hasOverflow) {
-      const height = Math.max(12, (clientHeight / scrollHeight) * 100);
-      const maxScroll = scrollHeight - clientHeight;
-      const top = maxScroll > 0 ? (scrollTop / maxScroll) * (100 - height) : 0;
-      thumb.style.height = `${height}%`;
-      thumb.style.transform = `translateY(${(top / height) * 100}%)`;
-    }
-  }
-}
-
-let scrollIndicatorFrame = 0;
-function scheduleScrollIndicator() {
-  if (scrollIndicatorFrame) return;
-  scrollIndicatorFrame = requestAnimationFrame(() => {
-    scrollIndicatorFrame = 0;
-    updateScrollIndicator();
-  });
-}
-
-$("source-list").addEventListener("scroll", scheduleScrollIndicator, { passive: true });
-
-{
-  const observer = new ResizeObserver(scheduleScrollIndicator);
-  observer.observe($("source-list"));
-}
-
-{
-  const track = $("source-scroll-track");
-  const thumb = $("source-scroll-thumb");
-  const list = $("source-list");
-  if (track && thumb && list) {
-    let isDragging = false;
-    let startY = 0;
-    let startScrollTop = 0;
-
-    thumb.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      isDragging = true;
-      startY = e.clientY;
-      startScrollTop = list.scrollTop;
-      thumb.setPointerCapture(e.pointerId);
-    });
-
-    thumb.addEventListener("pointermove", (e) => {
-      if (!isDragging) return;
-      const trackHeight = track.clientHeight;
-      const thumbHeight = thumb.clientHeight;
-      const scrollableTrack = trackHeight - thumbHeight;
-      if (scrollableTrack <= 0) return;
-      const deltaY = e.clientY - startY;
-      const scrollableList = list.scrollHeight - list.clientHeight;
-      list.scrollTop = startScrollTop + (deltaY / scrollableTrack) * scrollableList;
-    });
-
-    const stopDrag = (e) => {
-      if (isDragging) {
-        isDragging = false;
-        try { thumb.releasePointerCapture(e.pointerId); } catch {}
-      }
-    };
-    thumb.addEventListener("pointerup", stopDrag);
-    thumb.addEventListener("pointercancel", stopDrag);
-
-    track.addEventListener("pointerdown", (e) => {
-      if (e.target === thumb) return;
-      const rect = track.getBoundingClientRect();
-      const clickY = e.clientY - rect.top;
-      const thumbHeight = thumb.clientHeight;
-      const targetTop = clickY - thumbHeight / 2;
-      const scrollableTrack = rect.height - thumbHeight;
-      if (scrollableTrack > 0) {
-        const scrollableList = list.scrollHeight - list.clientHeight;
-        list.scrollTop = Math.max(0, Math.min(scrollableList, (targetTop / scrollableTrack) * scrollableList));
-      }
-    });
-  }
-}
-
-scheduleScrollIndicator();
-
-function paintFavorite(id) {
-  const { favorite } = sourceCards.get(id);
-  const isFavorite = preferences.favorites.includes(id);
-  favorite.setAttribute("aria-pressed", String(isFavorite));
-  favorite.title = isFavorite ? "Remove from favorites" : "Add to favorites";
-}
-
-function renderSources(active, availableSources, metric) {
-  for (const { id } of SOURCES) {
-    const { status, switchInput } = sourceCards.get(id);
-    const enabled = preferences.enabled.includes(id);
-    const isFavorite = preferences.favorites.includes(id);
-    paintFavorite(id);
-    switchInput.checked = enabled;
-
-    const result = state.results.get(id);
-    let marker = "idle";
-    let label = "Ready to compare";
-    if (!enabled) label = "Hidden";
-    else if (preferences.favoritesOnly && !isFavorite) label = "Outside favorites";
-    else if (!canReport(id) || result?.status === "unsupported") label = "Outside coverage";
-    else if (state.pending.has(id)) {
-      label = result?.status === "ok" ? "Refreshing…" : result?.status === "unavailable" ? "Retrying…" : "Loading…";
-    }
-    else if (result?.status === "ok") {
-      if (availableSources.has(id)) {
-        marker = result.stale ? "stale" : "ok";
-        label = result.stale ? "Cached forecast" : "Forecast available";
-      } else {
-        label = `No ${METRICS[metric].label} data for this day`;
-      }
-    } else if (result?.status === "unavailable") {
-      marker = "unavailable";
-      label = "Temporarily unavailable";
-    }
-    status.dataset.status = marker;
-    status.textContent = label;
-  }
-  $("source-count").textContent = `${availableSources.size} reporting`;
-  $("favorites-only").setAttribute("aria-pressed", String(preferences.favoritesOnly));
-  const busy = isPending(active);
+function renderSources() {
+  updateSourcesPanel(preferences, sourceStatus, (region) => regionCovers(region, preferences.location), placeName(),
+    beforeInclude ? "undo" : !preferences.favoritesOnly && areaSources().every((id) => preferences.enabled.includes(id)) ? "none" : "add");
+  const { length } = view.active;
+  $("sources-pill-count").textContent = length === 1 ? "1 source" : `${length} sources`;
+  $("sources-on").textContent = preferences.favoritesOnly
+    ? `${length} ${length === 1 ? "favorite" : "favorites"}` : `${length} of ${SOURCES.length} on`;
+  const busy = isPending(view.active);
   $("refresh").setAttribute("aria-busy", String(busy));
   $("refresh").setAttribute("aria-disabled", String(busy));
   if (busy) $("refresh").classList.add("spinning");
-  scheduleScrollIndicator();
 }
 
 // Stop the refresh icon only at the end of a full turn, so quick refreshes still show one.
@@ -350,36 +252,57 @@ function setGeoStatus(text, { progress = false } = {}) {
   else show();
 }
 
-// Follows the hovered chart hour when there is one, otherwise the selected hour.
-function renderHero(hoveredTime = null) {
-  const { active, timezone } = view;
-  const time = hoveredTime ?? state.time;
-  const rows = active.map(({ id }) => state.results.get(id)?.byTime?.get(time));
+function renderPlace() {
+  const { location } = preferences;
+  const label = locationLabel(location);
+  $("place-name").textContent = location.name;
+  $("place-region").textContent = label.slice(location.name.length);
+  $("page-title").textContent = `Weather for ${label}`;
+}
+
+// The header always describes the present, whatever hour is chosen below.
+function renderNow(waiting, current) {
+  const { active, timezone, unit, reportingSources } = view;
+  const results = reportingSources.map(({ id }) => state.results.get(id));
+  // A forecast can start with the next hour, just after the current one has ended.
+  const time = Math.min(...results.map(({ rows }) => rows.find(({ t }) => t >= current)?.t ?? Infinity));
+  const rows = results.map(({ byTime }) => byTime.get(time));
   const summary = currentSummary(rows);
-  const unit = preferences.unit;
-  $("hero-location").querySelector("span").textContent = locationLabel(preferences.location);
-  $("hero-temperature").textContent = formatValue(averageReading(rows, "temp", unit), "temp", unit);
-  $("hero-icon").querySelector("use").setAttribute("href", `#icon-${summary?.condition?.icon ?? "cloud"}`);
-  $("hero-condition").textContent = summary?.condition?.label ??
-    (summary?.isTied ? "Mixed conditions" : summary ? "Forecast" :
-      isPending(active) ? "Loading forecast" : "Forecast unavailable");
-  $("hero-time").textContent = time === null ? "" : detailLabel(time, timezone);
-  for (const metric of ["humidity", "wind", "rain"]) {
-    $(`hero-${metric}`).textContent = formatValue(displayNumber(summary?.[metric], metric, unit), metric, unit);
+  $("now").classList.toggle("blank", !summary);
+  $("now-temperature").textContent = summary ? formatValue(averageReading(rows, "temp", unit), "temp", unit) : "";
+  setIcon($("now-icon"), summary?.condition?.icon ?? "cloud");
+  $("now-condition").textContent = summary ? summary.condition?.label ?? (summary.isTied ? "Mixed conditions" : "Forecast") :
+    waiting ? "Loading forecast" : active.length ? "Forecast unavailable" : "No sources on";
+  $("now-note").textContent = !summary
+    ? waiting ? "Sources appear as they answer" : active.length ? sharedLimit(active) ?? "Your sources aren’t answering" : "Choose a source to begin"
+    : savedNote(results, isPending(active), Date.now()) ??
+      `${time === current ? "This hour" : `At ${hourLabel(time, timezone)}`}, ${results.length > 1 ? "across your sources" : `from ${reportingSources[0].name}`}`;
+  for (const metric of ["rain", "wind", "humidity"]) {
+    $(`now-${metric}`).textContent = formatValue(displayNumber(summary?.[metric], metric, unit), metric, unit);
   }
 }
 
-const temperatureNote = $("hero-temperature-note").textContent;
-function renderSavedNote(active) {
-  const shown = active.map(({ id }) => state.results.get(id)).filter((result) => result?.status === "ok");
-  $("hero-temperature-note").textContent = savedNote(shown, isPending(active), Date.now()) ?? temperatureNote;
-}
-
-const renderDates = createDatePicker($("date-row"), day => {
+const updateDays = createDayStrip((day) => {
+  const isNew = day !== state.day;
   state.day = day;
   state.time = null;
+  state.hover = null;
   render();
+  if (isNew) drawIn();
 });
+
+let overviews = { key: "", byDay: new Map() };
+function renderDays(choices, available, current) {
+  const { reportingSources, timezone, unit } = view;
+  // Most renders (another hour or metric) leave every day as it was.
+  const key = [current, unit, timezone, ...reportingSources.map(({ id }) => `${id}:${state.results.get(id).version ?? 0}`)].join("|");
+  if (key !== overviews.key) {
+    const sources = reportingSources.map(({ id }) => state.results.get(id).byTime);
+    overviews = { key, byDay: new Map([...available].map((day) => [day, dayOverview(timesForDay(day, timezone), sources, unit, timezone, current)])) };
+  }
+  const days = available.size ? choices.filter((choice) => available.has(choice.key)) : choices;
+  updateDays(days.map((choice) => ({ ...choice, overview: overviews.byDay.get(choice.key) })), state.day, timezone);
+}
 
 function renderOptions() {
   for (const button of document.querySelectorAll("[data-metric]")) {
@@ -390,231 +313,163 @@ function renderOptions() {
   }
 }
 
-function emptyMessage(active, series) {
+// Why there is nothing to compare: { title, note, action, verdict }.
+function emptyMessage() {
+  const { active, reportingSources, metric } = view;
   if (!active.length) {
     return preferences.favoritesOnly
-      ? ["No favorites in this comparison", "Star and enable a source, or turn off the favorites filter."]
-      : ["No sources selected", "Enable a source to see its forecast."];
+      ? { title: "No favorites to compare", note: "Star a source, or turn off Compare favorites only.", action: "sources" }
+      : { title: "Nothing to compare yet", note: "Choose at least one source.", action: "sources" };
   }
-  if (isPending(active)) return ["Loading forecasts…", "Forecasts appear as each source responds."];
-  if (series.length && series.some(({ id }) => reporting(id))) {
-    return [`No ${METRICS[state.metric].label} data`, "Try a different day, metric, or source."];
+  if (reportingSources.length) {
+    return { title: `No ${METRICS[metric].label} this day`, note: "Try another day, or add a source that reports it.", action: "sources" };
   }
-  return ["Forecasts unavailable", "Try refreshing or choose a source that covers this location."];
+  if (active.every(({ id }) => sourceStatus(id).status === "outside")) {
+    return { title: `Your sources don’t cover ${placeName()}`, note: "Choose one that does.", action: "sources" };
+  }
+  const limit = sharedLimit(active);
+  if (limit) return { title: limit, note: "Until then, try MET Norway. It works everywhere.", action: "sources" };
+  return { title: "No source answered", note: "Check your connection, or try other sources.", action: "retry" };
 }
 
-let outlookSignature = "";
-function renderOutlook() {
-  const { times, series, metric, unit, timezone } = view;
-  // Most renders (other sources responding, a new hour selected) leave the table unchanged.
-  const signature = `${metric}|${unit}|${timezone}|${times[0] ?? ""}:${times.length}|` +
-    series.map(({ id }) => `${id}:${state.results.get(id)?.version ?? 0}`).join(",");
-  if (signature === outlookSignature && $("outlook").firstElementChild) return;
-  outlookSignature = signature;
-  const table = document.createElement("table");
-  table.append(text("caption", metric === "snow" ? "Hourly snow forecast" : "Hourly conditions", "sr-only"));
-  const header = table.createTHead().insertRow();
-  const timeHeader = text("th", "Local time");
-  timeHeader.scope = "col";
-  timeHeader.append(text("span", "Select an hour", "outlook-hint"));
-  header.append(timeHeader);
-  for (const { id, name } of series) {
-    const cell = text("th", "");
-    cell.scope = "col";
-    cell.dataset.source = id;
-    const label = text("span", "", "table-source");
-    label.append(swatch(), text("span", name));
-    cell.append(label);
-    header.append(cell);
-  }
-  const body = table.createTBody();
-  times.forEach((time, index) => {
-    const row = body.insertRow();
-    row.dataset.time = time;
-    const hour = text("th", "");
-    hour.scope = "row";
-    const button = text("button", hourLabel(time, timezone, true));
-    button.type = "button";
-    button.dataset.time = time;
-    hour.append(button);
-    row.append(hour);
-    for (const { values } of series) {
-      const cell = row.insertCell();
-      const info = values[index];
-      if (info) {
-        const content = text("span", "", "outlook-condition");
-        if (info.icon) {
-          content.dataset.weather = info.icon;
-          const mark = text("span", "", "outlook-weather-icon");
-          mark.append(icon(info.icon));
-          content.append(mark);
-        }
-        content.append(text("span", info.label));
-        cell.append(content);
-      } else {
-        cell.append(text("span", "—", "unreported"));
-        cell.setAttribute("aria-label", "Not reported");
-      }
-    }
-  });
-  const focused = $("outlook").contains(document.activeElement) ? document.activeElement.dataset?.time : undefined;
-  $("outlook").replaceChildren(table);
-  // Rebuilding the table on every forecast response would otherwise drop keyboard focus to <body>.
-  if (focused !== undefined) table.querySelector(`button[data-time="${CSS.escape(focused)}"]`)?.focus();
-}
-
-function renderAnalysis(active) {
-  const { series, availableSources, metric, unit, isOutlook } = view;
+let emptyAction = null;
+function renderComparison(waiting) {
+  const { active, availableSources, reportingSources, metric, widest, compared } = view;
+  const isPrecip = metric === "precip";
   const hasData = availableSources.size > 0;
-  const hasChart = hasData && !isOutlook;
-  $("plot").hidden = !hasChart;
-  $("outlook").hidden = !isOutlook || !hasData;
-  if (!$("outlook").hidden) renderOutlook();
-  $("plot-empty").hidden = hasData;
-  $("chart-unit").hidden = !hasChart;
-  $("chart-unit").textContent = hasChart ? `${METRICS[metric].label} (${METRICS[metric][unit]})` : "";
-  if (!hasData) {
-    const [title, note] = emptyMessage(active, series);
+  $("comparison").classList.toggle("shows-strips", hasData && isPrecip);
+  $("chart-loading").hidden = !waiting;
+  $("empty").hidden = hasData || waiting;
+  $("plot").hidden = !hasData || isPrecip;
+  $("strips").hidden = !(hasData && isPrecip);
+  $("legend").hidden = !(hasData || waiting) || isPrecip;
+  if (!hasData && !waiting) {
+    const { title, note, action } = emptyMessage();
+    emptyAction = action;
     $("empty-title").textContent = title;
     $("empty-note").textContent = note;
+    const busy = String(action === "retry" && isPending(active));
+    $("empty-action").setAttribute("aria-busy", busy);
+    $("empty-action").setAttribute("aria-disabled", busy);
+    $("empty-action").textContent = action === "sources" ? "Choose sources" : isPending(active) ? "Trying again…" : "Try again";
   }
+  if (hasData && isPrecip) strips.update(view);
 
-  $("legend").hidden = isOutlook;
-  $("insights").hidden = isOutlook;
-  if (isOutlook) return;
-  $("legend").replaceChildren(...series.map(({ id, name }) => {
-    const item = document.createElement("li");
-    item.dataset.source = id;
-    const hasValues = availableSources.has(id);
-    item.toggleAttribute("data-missing", !hasValues);
-    item.append(swatch(), text("span", hasValues ? name : `${name} · No data`));
-    return item;
-  }));
-  renderGap();
-}
+  $("widest").hidden = !widest;
+  if (widest) $("widest-label").textContent = `Furthest apart at ${hourLabel(widest.time, view.timezone)}`;
+  const note = widest || isPrecip || !hasData || reportingSources.length < 2 ? "" :
+    availableSources.size < 2 ? `Only one source has ${METRICS[metric].label}` : compared ? "No difference this day" : "No hours in common this day";
+  $("comparison-note").hidden = !note;
+  $("comparison-note").textContent = note;
 
-function gapNotes(metric, unit, hour) {
-  const label = METRICS[metric].gapLabel;
-  const when = hour ? `for ${hour}` : "at the same hour";
-  return {
-    range: (min, max) => `At ${hour}, ${label} range from ${formatValue(min, metric, unit)} to ${formatValue(max, metric, unit)}.`,
-    agree: `At ${hour}, sources agree at the displayed precision.`,
-    waiting: `Waiting for comparable forecasts ${when}.`,
-    missing: `Compare at least two sources with ${METRICS[metric].label} data ${when}.`,
-  };
-}
-
-// Reserve the height of the longest note this metric can show, so hovering hours never resizes the tile.
-let gapSizerKey = null;
-function reserveGapNote(metric, unit) {
-  const key = `${metric}:${unit}`;
-  if (key === gapSizerKey) return;
-  gapSizerKey = key;
-  const notes = gapNotes(metric, unit, "12 AM");
-  const [min, max] = metric === "temp" ? [-40, 110] : [100, 100];
-  const wrap = $("gap-note-wrap");
-  wrap.querySelectorAll(".gap-note-sizer").forEach((sizer) => sizer.remove());
-  wrap.append(...[notes.range(min, max), notes.agree, notes.waiting, notes.missing].map((note) => {
-    const sizer = text("p", note, "gap-note gap-note-sizer");
-    sizer.setAttribute("aria-hidden", "true");
-    return sizer;
-  }));
-}
-
-function renderGap(hoveredTime = null) {
-  if (!view || view.isOutlook) return;
-  const { active, times, series, metric, unit, timezone } = view;
-  reserveGapNote(metric, unit);
-  const time = hoveredTime ?? state.time;
-  const hour = time === null ? null : hourLabel(time, timezone);
-  const gap = gapAtHour(times, series, time);
-  $("gap-value").textContent = gap ? formatGap(gap.spread, metric, unit) : "—";
-  const notes = gapNotes(metric, unit, hour);
-  $("gap-note").textContent = gap?.spread > 0 ? notes.range(gap.min, gap.max) :
-    gap ? notes.agree : isPending(active) ? notes.waiting : notes.missing;
-}
-
-function renderDetails() {
-  const { active, detailTimes, metric, unit, timezone } = view;
-  const selected = state.time;
-  if (view.isOutlook) {
-    for (const button of $("outlook").querySelectorAll("button[data-time]")) {
-      button.setAttribute("aria-pressed", String(Number(button.dataset.time) === selected));
-    }
-  }
-  const signature = `${timezone}:${detailTimes.join(",")}`;
-  if (signature !== hourSignature) {
-    $("hours").replaceChildren(...detailTimes.map((time) => {
-      const option = text("option", hourLabel(time, timezone, true));
-      option.value = String(time);
-      return option;
+  // Names every source from the start, so the readings below stay put as forecasts arrive, and is
+  // kept in place while the same sources are compared, so a tapped name keeps focus.
+  const legend = $("legend");
+  const signature = active.map(({ id, slot }) => `${id}:${slot}`).join();
+  if (legend.dataset.sources !== signature) {
+    legend.dataset.sources = signature;
+    legend.replaceChildren(...active.map(({ id, short, slot }) => {
+      const button = text("button", "");
+      button.type = "button";
+      button.dataset.source = id;
+      button.append(lineKey(slot), text("span", short));
+      return button;
     }));
-    hourSignature = signature;
   }
-  $("hours").disabled = !detailTimes.length;
-  $("hours").value = String(selected);
-  $("detail-time").textContent = selected === null ? "Select an hour on the chart" : detailLabel(selected, timezone);
-
-  const rows = active.map((source) => [source, state.results.get(source.id)?.byTime?.get(selected)]);
-  const values = rows.map(([, row]) => displayNumber(row?.[metric], metric, unit)).filter(Number.isFinite);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const hasDetails = rows.some(([, row]) => row);
-  $("table-wrap").hidden = !hasDetails;
-  $("details-empty").hidden = hasDetails;
-  if (!hasDetails) {
-    $("detail-rows").replaceChildren();
-    return;
+  const limited = new Set(view.sources.filter(({ message }) => message).map(({ id }) => id));
+  for (const button of legend.children) {
+    const missing = !availableSources.has(button.dataset.source);
+    // The readings say which sources are out until their limit ends.
+    button.hidden = limited.has(button.dataset.source);
+    button.setAttribute("aria-pressed", String(!missing && button.dataset.source === state.pinned));
+    button.classList.toggle("missing", missing);
+    button.disabled = missing;
   }
-  $("detail-rows").replaceChildren(...rows.map(([{ id, name }, row]) => {
-    const item = document.createElement("tr");
-    item.dataset.source = id;
-    const head = document.createElement("th");
-    head.scope = "row";
-    const sourceLabel = text("span", "", "table-source");
-    sourceLabel.append(swatch(), text("span", name));
-    head.append(sourceLabel);
-    const conditionCell = document.createElement("td");
-    const info = conditionInfo(row);
-    if (info) {
-      const content = text("span", "", "table-condition");
-      content.append(icon(info.icon), text("span", info.label));
-      conditionCell.append(content);
-    } else {
-      conditionCell.textContent = "—";
-    }
-    item.append(head, conditionCell);
-    for (const field of ["temp", "rain", "wind", "humidity"]) {
-      const value = displayNumber(row?.[field], field, unit);
-      const entry = text("td", formatValue(value, field, unit), value === null ? "unreported" : "");
-      if (field === metric && value !== null && values.length >= 2 && min < max) {
-        if (value === max) entry.append(text("span", "Highest", "range-label"));
-        if (value === min) entry.append(text("span", "Lowest", "range-label low"));
-      }
-      item.append(entry);
-    }
-    return item;
-  }));
 }
 
-const chart = createChart($("plot"), $("chart-tooltip"), selectTime, (time) => {
-  renderHero(time);
-  renderGap(time);
-});
-$("outlook").addEventListener("click", event => {
-  const row = event.target.closest("tr[data-time]");
-  // detail is 0 when a button is activated from the keyboard.
-  if (row) selectTime(Number(row.dataset.time), event.detail === 0);
+const highlight = () => chart.highlight([state.pointed, state.pinned].find((id) => id && view.availableSources.has(id)) ?? null);
+$("legend").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-source]");
+  if (!button) return;
+  state.pinned = state.pinned === button.dataset.source ? null : button.dataset.source;
+  for (const other of $("legend").children) other.setAttribute("aria-pressed", String(other.dataset.source === state.pinned));
+  highlight();
 });
 
-function selectTime(time, keyboard = false) {
+const readings = createReadings((id) => {
+  state.pointed = id;
+  highlight();
+});
+const hoverHour = (index) => {
+  state.hover = index === null ? null : view.times[index];
+  showHour();
+};
+const chooseHour = (index) => selectTime(view.times[index]);
+const chart = createChart($("plot"), hoverHour, chooseHour);
+const strips = createStrips(hoverHour, chooseHour);
+// Below this width the readings sit under the chart, so the chart itself says which hour a finger is on.
+const stacked = matchMedia("(max-width: 980px)");
+
+function showHour() {
+  const { times, metric, timezone, waiting, reportingSources, active } = view;
+  const time = state.hover ?? state.time;
+  const index = times.indexOf(time);
+  const heading = time === null ? choiceLabel : detailLabel(time, timezone);
+  const empty = reportingSources.length ? null :
+    active.length || waiting ? { title: "", note: "" } : { title: "No sources on", note: "Choose a source to see its forecast" };
+  const verdict = readings.show(view, time, heading, empty);
+  if (metric === "precip") {
+    chart.leave();
+    strips.show(index);
+  }
+  else {
+    const apart = verdict.low ? `, ${verdict.title} apart` : "";
+    chart.update(view, index, state.hover !== null && stacked.matches ? `${hourLabel(time, timezone)}${apart}` : "");
+  }
+  const chosen = times.indexOf(state.time);
+  $("hour-back").setAttribute("aria-disabled", String(chosen <= 0));
+  $("hour-on").setAttribute("aria-disabled", String(chosen < 0 || chosen === times.length - 1));
+}
+
+// Another day or reading, once shown, draws in from the left.
+function drawIn() {
+  (state.metric === "precip" ? strips : chart).draw();
+}
+
+function selectTime(time, spoken = false) {
   if (typeof time !== "number" || !view.times.includes(time)) return;
   state.time = time;
-  chart.update(view, state.time);
-  renderHero();
-  renderGap();
-  renderDetails();
-  if (keyboard) announce(`Forecast details for ${detailLabel(time, view.timezone)}.`);
+  state.hover = null;
+  showHour();
+  if (spoken) announce(`Forecast for ${detailLabel(time, view.timezone)}.`);
+}
+
+function stepHour(step) {
+  const index = view.times.indexOf(state.time);
+  if (index >= 0) selectTime(view.times[index + step], true);
+}
+$("hour-back").addEventListener("click", () => stepHour(-1));
+$("hour-on").addEventListener("click", () => stepHour(1));
+for (const area of [$("plot"), $("strips")]) {
+  area.addEventListener("keydown", (event) => {
+    if (state.time === null) return;
+    const last = view.times.length - 1;
+    const index = view.times.indexOf(state.time);
+    const next = {
+      ArrowLeft: Math.max(0, index - 1), ArrowRight: Math.min(last, index + 1), Home: 0, End: last,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    selectTime(view.times[next], true);
+  });
+}
+$("widest").addEventListener("click", () => { if (view.widest) selectTime(view.widest.time, true); });
+
+// The hour a day opens on: now for today, otherwise where the sources disagree most.
+function openingHour({ times, widest, reportingSources, isToday }, current) {
+  const populated = times.filter((time) => reportingSources.some(({ id }) => state.results.get(id).byTime.has(time)));
+  if (isToday) return populated.find((time) => time >= current) ?? populated.at(-1) ?? null;
+  return widest?.time ?? populated.find((time) => localHour(time, preferences.location.timezone) >= 12) ?? populated.at(-1) ?? null;
 }
 
 // Forecast responses arrive in bursts; render them once per frame instead of once per source.
@@ -624,18 +479,23 @@ function scheduleRender() {
   if (!renderFrame) renderFrame = requestAnimationFrame(render);
 }
 
+let choiceLabel = "";
 function render() {
   cancelAnimationFrame(renderFrame);
   renderFrame = 0;
   const now = Date.now();
   const { timezone } = preferences.location;
-  const active = inComparison();
+  const { unit } = preferences;
+  const active = inComparison().map((source) => ({ ...source, slot: preferences.slots[source.id] }));
   const reportingSources = active.filter(({ id }) => reporting(id));
+  // Sources that failed once keep the "No source answered" message up while they are tried again.
+  const waiting = !reportingSources.length && active.some(({ id }) => state.pending.has(id) && !state.results.has(id));
   const current = atHour(now);
   // In :30/:45 offset zones the UTC-aligned current hour can still fall on yesterday's local date.
   const today = dateKey(now, timezone);
   const available = new Set();
-  let end = current;
+  // Until something answers, hold room for the longest forecasts so the strip doesn't shift later.
+  let end = reportingSources.length ? current : current + 15 * 24 * HOUR;
   for (const { id } of reportingSources) {
     for (const { t } of state.results.get(id).rows) {
       if (t < current) continue;
@@ -647,39 +507,58 @@ function render() {
   }
   const choices = dateChoices(now, timezone, end);
   if (!available.has(state.day)) state.day = choices.find(({ key }) => available.has(key))?.key ?? choices[0].key;
-  const times = timesForDay(now, state.day, timezone, end);
-  const snowDay = reportingSources.some(({ id }) => times.some(time => hasSnow(state.results.get(id).byTime.get(time))));
-  $("snow-tab").hidden = !snowDay;
-  if (!snowDay && state.metric === "snow") state.metric = "temp";
-  const { metric } = state;
-  const { unit } = preferences;
-  const isOutlook = metric === "conditions" || metric === "snow";
-  const firstPopulated = times.find((time) => reportingSources.some(({ id }) => state.results.get(id).byTime.has(time)));
-  const detailTimes = firstPopulated === undefined ? [] : times;
-  const series = reportingSources.map(({ id, name }) => ({
-    id, name, values: times.map(time => {
-      const row = state.results.get(id).byTime.get(time);
-      if (metric === "conditions") return conditionInfo(row);
-      if (metric === "snow") {
-        const label = snowForecast(row, unit);
-        return label ? { label, icon: hasSnow(row) ? "snow" : null } : null;
-      }
-      return displayNumber(row?.[metric], metric, unit);
-    }),
-  }));
-  const availableSources = new Set(series.filter(({ values }) => values.some(value => value !== null)).map(({ id }) => id));
-  if (!detailTimes.includes(state.time)) state.time = detailTimes.includes(current) ? current : firstPopulated ?? null;
+  const choice = choices.find(({ key }) => key === state.day);
+  choiceLabel = choice.name === "Today" ? "Today" : `${choice.name} ${choice.date}`;
   const isToday = state.day === today;
-  view = { active, times, detailTimes, series, availableSources, metric, unit, timezone, isOutlook, isToday };
+  let times = timesForDay(state.day, timezone);
+  // Most sources only look ahead, so today starts at the first hour any of them has. Waits for every
+  // source to answer, so the hours change at most once, and always leaves enough of them for a chart.
+  if (isToday && !active.some(({ id }) => state.pending.has(id) && !state.results.has(id))) {
+    const first = times.findIndex((time) => reportingSources.some(({ id }) => state.results.get(id).byTime.has(time)));
+    if (first > 0) times = times.slice(Math.min(first, times.length - 6));
+  }
+  const { metric } = state;
 
-  renderSources(active, availableSources, metric);
-  renderHero();
-  renderSavedNote(active);
-  renderDates(choices, available, state.day);
+  const lines = (field) => reportingSources.map(({ id, short, slot }) => {
+    const { byTime } = state.results.get(id);
+    return { id, short, slot, values: times.map((time) => displayNumber(byTime.get(time)?.[field], field, unit)) };
+  });
+  const isPrecip = metric === "precip";
+  const series = lines(isPrecip ? "temp" : metric);
+  const widest = widestGap(times, series, isToday ? current : -Infinity);
+  const availableSources = new Set(isPrecip
+    ? reportingSources.filter(({ id }) => times.some((time) => precipitation(state.results.get(id).byTime.get(time), unit))).map(({ id }) => id)
+    : series.filter(({ values }) => values.some((value) => value !== null)).map(({ id }) => id));
+  view = {
+    active, reportingSources, times, series, availableSources, metric, unit, timezone, isToday, waiting,
+    widest: isPrecip ? null : widest,
+    compared: times.some((time, index) => (!isToday || time >= current) && spread(series.map(({ values }) => values[index]))),
+    axisUnit: metric === "wind" ? METRICS.wind[unit].trim() : "",
+    // Shade up to the current hour's point, where the chosen hour's line sits, not to the exact
+    // minute: the shade only moves on when the hour turns and the app re-renders.
+    elapsed: isToday ? Math.min(1, Math.max(0, (current - times[0]) / (times.at(-1) - times[0]))) : 0,
+  };
+  view.sources = active.map((source) => {
+    const { status, short: note, message } = sourceStatus(source.id);
+    return { ...source, status, note, message, byTime: reporting(source.id) ? state.results.get(source.id).byTime : null };
+  });
+  if (!reportingSources.length) state.time = null;
+  else if (!times.includes(state.time)) state.time = openingHour({ times, widest, reportingSources, isToday }, current);
+  if (!times.includes(state.hover)) state.hover = null;
+
+  if (!waiting) delete document.documentElement.dataset.slow;
+  $("main").classList.toggle("waiting", waiting);
+  $("now").classList.toggle("waiting", waiting);
+  $("compare").classList.toggle("dense", active.length > 6);
+  renderPlace();
+  renderSources();
+  renderNow(waiting, current);
+  renderDays(choices, available, current);
   renderOptions();
-  renderAnalysis(active);
-  chart.update(view, state.time);
-  renderDetails();
+  renderComparison(waiting);
+  readings.update(view);
+  showHour();
+  highlight();
 
   if (announceWhenSettled && !isPending(active)) {
     announceWhenSettled = false;
@@ -732,23 +611,31 @@ async function fetchForecast(source, location, controller, fresh = false) {
   const previous = state.results.get(source);
   let result;
   let failed = false;
+  let limit;
   try {
     const payload = await requestForecast(source, location, controller.signal, fresh);
     if (payload.source !== source || !["ok", "unsupported"].includes(payload.status) || !Array.isArray(payload.rows)) {
       throw new Error("Unexpected forecast response");
     }
     result = { ...payload, byTime: new Map(payload.rows.map((row) => [row.t, row])) };
-  } catch {
+  } catch (error) {
     failed = true;
+    limit = { retryAt: error?.retryAt, daily: error?.daily };
     result = previous?.status === "ok" && usable(previous.retrievedAt, Date.now())
       ? { ...previous, stale: true }
       : { status: "unavailable" };
   }
   if (state.pending.get(source) !== controller || controller.signal.aborted) return;
   state.pending.delete(source);
-  state.results.set(source, { ...result, failed, checkedAt: Date.now(), version: ++resultVersion });
+  // Its region reaches this place, but the source itself doesn't.
+  if (result.status === "unsupported" && included.delete(source)) {
+    enable(preferences.enabled.filter((id) => id !== source));
+    // Nothing was added after all, so there is nothing to undo.
+    if (!included.size && !beforeInclude?.favoritesOnly) beforeInclude = null;
+  }
+  state.results.set(source, { ...result, ...limit, failed, checkedAt: Date.now(), version: ++resultVersion });
   if (failed) {
-    scheduleRetry(source, location);
+    scheduleRetry(source, location, limit.retryAt);
   } else {
     clearRetry(source);
     unsavedForecasts = true;
@@ -763,16 +650,17 @@ function startForecast(source, fresh = false) {
   void fetchForecast(source, preferences.location, controller, fresh);
 }
 
-// Retries a source that failed (an earlier forecast may still be showing), up to RETRY_DELAYS.length times.
-function scheduleRetry(source, location) {
+// Retries a source that failed (an earlier forecast may still be showing), up to RETRY_DELAYS.length times,
+// or once its provider's limit ends.
+function scheduleRetry(source, location, retryAt) {
   const attempt = state.retries.get(source)?.attempt ?? 0;
   // Give up for now, but let a later failure (after the next normal reload) start over.
-  if (attempt >= RETRY_DELAYS.length) {
+  if (!retryAt && attempt >= RETRY_DELAYS.length) {
     clearRetry(source);
     return;
   }
   const timer = setTimeout(() => {
-    state.retries.set(source, { attempt: attempt + 1 });
+    state.retries.set(source, { attempt: retryAt ? 0 : attempt + 1 });
     if (!samePlace(preferences.location, location) || state.pending.has(source) ||
         !state.results.get(source)?.failed) return;
     if (!canReport(source) || !inComparison().some(({ id }) => id === source)) {
@@ -788,7 +676,9 @@ function scheduleRetry(source, location) {
     }
     startForecast(source);
     render();
-  }, Math.round(RETRY_DELAYS[attempt] * (0.75 + Math.random() * 0.25)));
+  }, retryAt ? retryAt - Date.now() + Math.random() * 5_000 : Math.round(RETRY_DELAYS[attempt] * (0.75 + Math.random() * 0.25)));
+  // A reload before this source's last wait was over leaves that wait running.
+  clearTimeout(state.retries.get(source)?.timer);
   state.retries.set(source, { attempt, timer });
 }
 
@@ -802,10 +692,17 @@ function cancelRetries() {
 }
 
 function loadForecasts(force = false) {
+  // Requests for sources that are no longer compared would only use up their provider's limit.
+  const compared = new Set(inComparison().map(({ id }) => id));
+  for (const [id, controller] of [...state.pending]) {
+    if (compared.has(id)) continue;
+    controller.abort();
+    state.pending.delete(id);
+  }
   for (const { id } of inComparison()) {
     if (!canReport(id) || state.pending.has(id)) continue;
     const previous = state.results.get(id);
-    if (!force && previous && Date.now() - previous.checkedAt < 5 * 60_000) continue;
+    if (!force && previous && (Date.now() - previous.checkedAt < 5 * 60_000 || previous.failed && previous.retryAt > Date.now())) continue;
     startForecast(id, force);
   }
   render();
@@ -861,12 +758,15 @@ function chooseLocation(location) {
     state.results.clear();
     state.day = null;
     state.time = null;
+    state.hover = null;
     forgetForecasts();
+    included.clear();
+    beforeInclude = null;
   } else {
     // Load failed sources again now that their retries are cancelled.
     for (const [id, result] of state.results) {
       if (result.status === "unavailable") state.results.delete(id);
-      else if (result.failed) result.checkedAt = 0;
+      else if (result.failed) result.checkedAt = result.retryAt = 0;
     }
   }
   preferences.location = location;
@@ -874,22 +774,25 @@ function chooseLocation(location) {
   loadForecasts();
 }
 
-$("favorites-only").addEventListener("click", () => {
-  preferences.favoritesOnly = !preferences.favoritesOnly;
-  persist();
-  loadForecasts();
-});
-$("refresh").addEventListener("click", () => {
+function refresh() {
   if (isPending(inComparison())) return;
   $("refresh").classList.add("spinning");
   cancelRetries();
   loadForecasts(true);
+}
+$("refresh").addEventListener("click", refresh);
+$("empty-action").addEventListener("click", () => {
+  if (emptyAction === "retry") refresh();
+  else document.querySelector("[data-open-sources]").click();
 });
-document.querySelector(".metric-picker").addEventListener("click", (event) => {
+document.querySelector(".metrics").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-metric]");
   if (!button) return;
+  const isNew = button.dataset.metric !== state.metric;
   state.metric = button.dataset.metric;
+  state.hover = null;
   render();
+  if (isNew) drawIn();
 });
 document.querySelector(".units").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-unit]");
@@ -898,9 +801,15 @@ document.querySelector(".units").addEventListener("click", (event) => {
   persist();
   render();
 });
-$("hours").addEventListener("change", () => selectTime(Number($("hours").value)));
+createPopover($("settings-button"), $("settings-panel"));
 
 function setupSearch() {
+  const panel = createPopover($("place-button"), $("place-panel"), () => {
+    input.value = "";
+    close();
+    if (!locating()) setGeoStatus("");
+    input.focus();
+  }, close);
   const form = $("location-form");
   const input = $("location-query");
   const list = $("location-options");
@@ -924,12 +833,15 @@ function setupSearch() {
   function close() {
     clearSearch();
     popover.hidden = true;
+    // While someone types, results take the place of the other choice, so the panel stays short.
+    $("detect-location").hidden = input.value.trim() !== "";
     input.setAttribute("aria-expanded", "false");
     message.textContent = "";
   }
 
   function open(note) {
     popover.hidden = false;
+    setGeoStatus("");
     input.setAttribute("aria-expanded", "true");
     message.textContent = note;
   }
@@ -937,15 +849,6 @@ function setupSearch() {
   // The version of the device location lookup still in progress, if any.
   let lookup = null;
   const locating = () => lookup !== null && lookup === locationVersion;
-
-  // The location note floats over the page, so let people dismiss it like a popover, but keep
-  // progress notes up until the lookup finishes.
-  document.addEventListener("pointerdown", (event) => {
-    if (!locating() && !event.target.closest("#geo-status, #detect-location")) setGeoStatus("");
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !locating()) setGeoStatus("");
-  });
 
   $("detect-location").addEventListener("click", () => {
     close();
@@ -959,11 +862,12 @@ function setupSearch() {
     setGeoStatus("Finding your location…", { progress: true });
     let shown = false;
     // Ends the lookup. Fixes shown along the way leave the button disabled and progress up until now.
-    const finish = () => {
+    const finish = (done = true) => {
       if (lookup !== version) return;
       lookup = null;
       $("detect-location").disabled = false;
       setGeoStatus("");
+      if (done) panel.close(true);
     };
 
     function showPosition({ coords }, recent) {
@@ -996,7 +900,7 @@ function setupSearch() {
     }
     function fail(error) {
       if (version !== locationVersion) return;
-      finish();
+      finish(false);
       if (shown) {
         setGeoStatus("Current position unavailable. Showing your recent location.");
         // Keep the recent fix, but don't leave a "Recent" label that would persist across reloads.
@@ -1011,8 +915,8 @@ function setupSearch() {
       setGeoStatus("Checking your current position…", { progress: true });
       navigator.geolocation.getCurrentPosition(position => {
         if (version !== locationVersion) return;
-        finish();
         apply(position);
+        finish();
       }, fail, { maximumAge: 0, timeout: 12_000 });
     }
 
@@ -1081,6 +985,7 @@ function setupSearch() {
     setGeoStatus("");
     input.value = "";
     close();
+    panel.close(true);
     chooseLocation(location);
     announce(`Loading forecasts for ${locationLabel(location)}.`);
   }
@@ -1091,8 +996,10 @@ function setupSearch() {
     if (query.length >= 2) timer = setTimeout(() => search(query), 250);
   });
   input.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" || event.key === "Tab") {
-      if (event.key === "Escape" && !popover.hidden) event.preventDefault();
+    // Escape puts away the results first; the next one closes the panel.
+    if (event.key === "Escape" && !popover.hidden) {
+      event.preventDefault();
+      input.value = "";
       close();
     }
     if (matches.length && ["ArrowDown", "ArrowUp"].includes(event.key)) {
@@ -1114,9 +1021,6 @@ function setupSearch() {
   list.addEventListener("click", (event) => {
     const option = event.target.closest("[data-option]");
     if (option) choose(Number(option.dataset.option));
-  });
-  document.addEventListener("pointerdown", (event) => {
-    if (!form.contains(event.target)) close();
   });
 }
 
