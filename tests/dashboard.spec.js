@@ -1641,6 +1641,80 @@ test("switching themes cross-fades the whole page, but not on first load or with
   expect(await transitions()).toBe(2);
 });
 
+test("the last of two quick theme choices wins, with one change", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.changes = 0;
+    document.addEventListener("themechange", () => window.changes++);
+  });
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await mockDashboard(page);
+  await initialForecast(page);
+  await chooseTheme(page, "Clear Coast");
+  await openSettings(page);
+  const before = await page.evaluate(() => window.changes);
+  await page.evaluate(() => {
+    for (const id of ["snow", "coast", "golden", "coast"]) document.querySelector(`[data-theme-id="${id}"]`).click();
+  });
+  await page.waitForTimeout(500);
+  await expect(page.locator('.theme[aria-pressed="true"]')).toHaveText("Clear Coast");
+  await expect(page.locator("html")).not.toHaveAttribute("data-palette", /.*/);
+  expect(await page.evaluate(() => window.changes)).toBe(before + 1);
+});
+
+// Axe can't judge words over a picture, so this compares them with the pixels behind them.
+test("header words stay readable over every theme's picture", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await mockDashboard(page);
+  await initialForecast(page);
+  for (const theme of Object.values(THEME_LABELS)) {
+    await chooseTheme(page, theme);
+    const inks = await page.evaluate(() => {
+      const lines = { "now-condition": "Partly cloudy", "now-note": "Saved 25 min ago, updating…" };
+      return Object.fromEntries(Object.entries(lines).map(([id, text]) => {
+        const line = document.getElementById(id);
+        line.textContent = text;
+        line.style.color = "transparent";
+        return [id, getComputedStyle(line).getPropertyValue(id === "now-note" ? "--band-soft" : "--band-ink")];
+      }));
+    });
+    for (const width of [320, 390, 561, 700, 1000, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForFunction((wide) => innerWidth === wide && new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))), width);
+      for (const id of ["now-condition", "now-note"]) {
+        const box = await page.evaluate((target) => {
+          const range = document.createRange();
+          range.selectNodeContents(document.getElementById(target));
+          const { x, y, width, height } = range.getBoundingClientRect();
+          return { x, y, width, height };
+        }, id);
+        const picture = (await page.screenshot({ clip: box })).toString("base64");
+        const contrast = await page.evaluate(async ([data, color]) => {
+          const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))]));
+          const context = new OffscreenCanvas(image.width, image.height).getContext("2d");
+          context.fillStyle = color;
+          context.fillRect(0, 0, 1, 1);
+          const ink = [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+          context.drawImage(image, 0, 0);
+          const { data: pixels } = context.getImageData(0, 0, image.width, image.height);
+          const light = (rgb) => rgb.map((part) => part / 255).map((part) => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4)
+            .reduce((sum, part, index) => sum + part * [.2126, .7152, .0722][index], 0);
+          const words = light(ink);
+          let worst = 21;
+          for (let at = 0; at < pixels.length; at += 4) {
+            const behind = light([...pixels.subarray(at, at + 3)]);
+            worst = Math.min(worst, (Math.max(words, behind) + .05) / (Math.min(words, behind) + .05));
+          }
+          return worst;
+        }, [picture, inks[id]]);
+        expect.soft(contrast, `${theme}, ${width}px, ${id}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => { for (const id of ["now-condition", "now-note"]) document.getElementById(id).style.color = ""; });
+  }
+});
+
 test("panels work from the keyboard, close one another, and close on an outside click", async ({ page }) => {
   await mockDashboard(page);
   await initialForecast(page);

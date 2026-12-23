@@ -289,6 +289,7 @@ button:not(:disabled, [aria-disabled="true"]):active, a:active, .location-option
   position: absolute;
   inset: 0;
   background: var(--scene) right min(0px, 100vw - 1180px) top 0 / auto 100% no-repeat;
+  -webkit-mask-image: linear-gradient(90deg, transparent max(430px, 100% - 1010px), #000 max(620px, 100% - 770px));
   mask-image: linear-gradient(90deg, transparent max(430px, 100% - 1010px), #000 max(620px, 100% - 770px));
 }
 .band > .page { position: relative; }
@@ -640,6 +641,7 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
   /* Only the right edge is free: --scene-focus is the part of the 1600px picture to show there. */
   .band::before {
     background-position: right calc(var(--scene-focus) - 1565px) top 0;
+    -webkit-mask-image: linear-gradient(90deg, transparent 68%, #000 94%);
     mask-image: linear-gradient(90deg, transparent 68%, #000 94%);
   }
   .bar { gap: 10px; padding-top: 10px; }
@@ -650,6 +652,18 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
   .now-icon { width: 38px; height: 38px; }
   /* A fixed height: a longer note takes a second line without moving the page. */
   .now-sky { flex: 1; align-content: center; height: 46px; line-height: 1.25; }
+  /* The words reach the picture here, so each line brings its own soft patch of sky, cut off at the screen edge. */
+  .band { overflow-x: clip; }
+  .now-sky { justify-items: start; isolation: isolate; }
+  .now-sky > * { position: relative; }
+  .now-sky > ::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: -7px -14px -7px 0;
+    background: color-mix(in srgb, var(--sky-1), var(--sky-2));
+    filter: blur(5px);
+  }
   .now-sky strong { font-size: 1.0625rem; }
   .now-sky span { font-size: .8125rem; }
   .now dl { justify-content: space-between; gap: 8px; width: 100%; margin: 8px 0 0; padding: 8px 14px; }

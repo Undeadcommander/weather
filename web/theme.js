@@ -43,24 +43,29 @@ export function initializeTheme() {
   }
 
   render(false);
+  let latest = 0;
   container.addEventListener("click", async (event) => {
     const option = event.target.closest(".theme");
-    if (!option || option.getAttribute("aria-pressed") === "true" && state.mode) return;
-    const id = option.dataset.themeId;
+    const id = option?.dataset.themeId;
+    if (!id || state.mode && id === state.palettes[state.mode]) return;
     state.mode = THEMES[id].mode;
     state.palettes[state.mode] = id;
     save();
-    // The header picture loads first, so it is already there when the colors change.
-    const picture = new Image();
-    picture.src = `./assets/theme-${id}.svg`;
-    await Promise.race([picture.decode().catch(() => {}), new Promise((done) => setTimeout(done, 300))]);
-    render();
+    const choice = ++latest;
+    // The header picture loads first, so it is already there when the colors change. A very slow connection has none yet.
+    if (!("slow" in document.documentElement.dataset)) {
+      const picture = new Image();
+      picture.src = `./assets/theme-${id}.svg`;
+      await Promise.race([picture.decode().catch(() => {}), new Promise((done) => setTimeout(done, 300))]);
+    }
+    if (choice === latest) render();
   });
   system.addEventListener("change", () => {
     if (!state.mode) render();
   });
   window.addEventListener("storage", (event) => {
     if (event.key !== null && !event.key.startsWith("skylens.theme") && !event.key.startsWith("skylens.palette.")) return;
+    latest++;
     state = load();
     render();
   });
