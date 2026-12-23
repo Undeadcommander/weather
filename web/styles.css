@@ -80,6 +80,8 @@ button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled, select:disabled { cursor: default; }
 button, input, select, a { -webkit-tap-highlight-color: transparent; }
+/* The browser tap highlight is off, so every control dims at once while it is pressed. */
+button:not(:disabled):active, a:active, .location-option:active, .switch:active .track { opacity: .6; }
 a { color: inherit; }
 h1, h2, p, ul, dl, dd { margin: 0; }
 ul { list-style: none; padding: 0; }
@@ -490,6 +492,7 @@ ul { list-style: none; padding: 0; }
 .outlook tbody tr:nth-child(even) { --outlook-row: color-mix(in srgb, var(--soft) 55%, var(--surface)); }
 .outlook tbody tr:hover { --outlook-row: var(--soft); }
 .outlook tbody tr:has(button[aria-pressed="true"]) { --outlook-row: color-mix(in srgb, var(--lavender) 65%, var(--surface)); }
+.outlook tbody tr:active { --outlook-row: var(--lavender); }
 .outlook tbody th, .outlook tbody td { background: var(--outlook-row); }
 .outlook tbody tr:last-child > * { border-bottom: 0; }
 .outlook tbody th:has(button[aria-pressed="true"]) { box-shadow: inset 3px 0 var(--accent); }
@@ -773,6 +776,10 @@ tbody th { font-weight: 800; }
   .comparison, .source-panel, .insight, .details { padding-inline: .82rem; }
   .table-wrap { scroll-margin-top: 130px; }
   [id] { scroll-margin-top: 117px; }
+}
+@media (max-width: 365px) {
+  /* Its usual text takes two lines here; "Saved 2 hr ago" takes one, and must not move the page. */
+  .hero-temperature-note { min-height: 2lh; }
 }
 @media (max-width: 350px) {
   .page, .topbar-inner { padding-inline: .7rem; }

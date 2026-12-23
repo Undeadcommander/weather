@@ -655,6 +655,110 @@ test("shows partial data promptly, retries failed sources and labels cached data
   }
 });
 
+test("shows the saved forecast with its age on the next visit until fresh ones replace it", async ({ page }) => {
+  let phase = "healthy";
+  let unblock;
+  const held = new Promise((resolve) => { unblock = resolve; });
+  await mockDashboard(page, { forecast: async (route, source) => {
+    if (phase === "outage") {
+      await route.fulfill({ status: 503, json: {} });
+      return true;
+    }
+    if (phase === "slow" && source !== "nws") await held;
+    return false;
+  } });
+  const note = page.locator("#hero-temperature-note");
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("skylens.forecasts.v1"))?.sources.length ?? 0);
+  try {
+    await initialForecast(page);
+    await expect(note).toHaveText("Average temperature across reporting sources");
+    await expect.poll(saved).toBe(3);
+
+    phase = "slow";
+    await page.clock.setFixedTime(START + 2 * HOUR + 15_000);
+    await page.reload();
+    await initialForecast(page);
+    await expect(page.locator("#hero-temperature")).toHaveText(/^\d+°F$/);
+    await expect(note).toHaveText("Some saved 2 hr ago · updating…");
+    await expect(page.locator("[data-source=open-meteo] .source-status")).toHaveText("Refreshing…");
+    unblock();
+    await expect(note).toHaveText("Average temperature across reporting sources");
+    await expect(page.getByText("Forecast available", { exact: true })).toHaveCount(3);
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("skylens.forecasts.v1")).sources.find(({ id }) => id === "open-meteo").retrievedAt))
+      .toBe(START + 2 * HOUR + 15_000);
+
+    // Every provider is down: the saved forecast stays, says so, and recovers by itself.
+    phase = "outage";
+    await page.clock.setFixedTime(START + 5 * HOUR);
+    await page.reload();
+    await expect(page.getByText("Cached forecast", { exact: true })).toHaveCount(3);
+    await expect(note).toHaveText("Saved 5 hr ago · couldn’t update");
+    phase = "healthy";
+    await expect(page.getByText("Forecast available", { exact: true })).toHaveCount(3);
+    await expect(note).toHaveText("Average temperature across reporting sources");
+  } finally {
+    unblock();
+  }
+});
+
+test("forgets the saved forecast in a new place, and loads failed sources again when the same place is chosen", async ({ page }) => {
+  await page.clock.install({ time: START + 15_000 });
+  let down = false;
+  const requests = await mockDashboard(page, { forecast: async (route) => {
+    if (down) await route.fulfill({ status: 503, json: {} });
+    return down;
+  } });
+  const savedLatitude = () => page.evaluate(() => JSON.parse(localStorage.getItem("skylens.forecasts.v1"))?.location.latitude ?? null);
+  const refresh = page.getByRole("button", { name: "Refresh forecasts" });
+  const chooseLondon = async () => {
+    await page.getByRole("combobox", { name: "Search for a city" }).fill("London");
+    await page.getByRole("option", { name: /London England/ }).click();
+  };
+  await initialForecast(page);
+  await expect.poll(savedLatitude).toBe(DEFAULT_LOCATION.latitude);
+
+  down = true;
+  await chooseLondon();
+  await expect(page.getByRole("heading", { name: "London, England" })).toBeVisible();
+  expect(await savedLatitude()).toBeNull();
+  await expect(refresh).toHaveAttribute("aria-busy", "false");
+  down = false;
+  await refresh.click();
+  await expect(page.locator("#source-count")).toHaveText("2 reporting");
+  await expect.poll(savedLatitude).toBe(LONDON.latitude);
+
+  // Past the five minutes for which a retry may reuse Open-Meteo's last answer.
+  await page.clock.setFixedTime(START + 10 * 60_000);
+  down = true;
+  await refresh.click();
+  await expect(page.getByText("Cached forecast", { exact: true })).toHaveCount(2);
+  // Use up the automatic retries, so only choosing the city again can load anything.
+  for (let left = 3; left > 0; left--) {
+    const before = requests.length;
+    await page.clock.fastForward(10_000);
+    await expect.poll(() => requests.length).toBe(before + 2);
+    await expect(page.getByText("Cached forecast", { exact: true })).toHaveCount(2);
+  }
+  down = false;
+  await chooseLondon();
+  await expect(page.getByText("Forecast available", { exact: true })).toHaveCount(2);
+});
+
+test("does not show a saved forecast that is too old", async ({ page }) => {
+  let down = false;
+  await mockDashboard(page, { forecast: async (route) => {
+    if (down) await route.fulfill({ status: 503, json: {} });
+    return down;
+  } });
+  await initialForecast(page);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("skylens.forecasts.v1") !== null)).toBe(true);
+  down = true;
+  await page.clock.setFixedTime(START + 7 * HOUR);
+  await page.reload();
+  await expect(page.getByText("Temporarily unavailable", { exact: true })).toHaveCount(3);
+  await expect(page.locator("#hero-temperature")).toHaveText("—");
+});
+
 test("automatically retries an unavailable source until it recovers", async ({ page }) => {
   let metRequests = 0;
   await mockDashboard(page, { forecast: async (route, source) => {
@@ -687,6 +791,30 @@ test("loads a failed source again when it is switched back on after its retry wa
   await toggle.check();
   await expect(status).toHaveText("Forecast available");
   expect(metRequests).toBe(2);
+});
+
+test("keeps a cached forecast when its source is switched back on after a skipped retry", async ({ page }) => {
+  await page.clock.install({ time: START + 15_000 });
+  let down = false;
+  let metRequests = 0;
+  await mockDashboard(page, { forecast: async (route, source) => {
+    if (source !== "met-norway") return false;
+    metRequests++;
+    if (down) await route.fulfill({ status: 503, json: {} });
+    return down;
+  } });
+  await initialForecast(page);
+  down = true;
+  await page.getByRole("button", { name: "Refresh forecasts" }).click();
+  const status = page.locator('[data-source="met-norway"] .source-status');
+  const toggle = page.getByRole("switch", { name: "Compare MET Norway" });
+  await expect(status).toHaveText("Cached forecast");
+  await toggle.uncheck();
+  await page.clock.fastForward(10_000);
+  expect(metRequests).toBe(2);
+  await toggle.check();
+  await expect.poll(() => metRequests).toBe(3);
+  await expect(status).toHaveText("Cached forecast");
 });
 
 test("stops retrying an unavailable source after three attempts", async ({ page }) => {
@@ -892,6 +1020,27 @@ test("navigation and source links work, with no automated accessibility violatio
   await expect(cityOptions(page)).toHaveCount(2);
   const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
   expect(result.violations).toEqual([]);
+});
+
+test("controls dim while pressed and recover on release", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  const opacity = (locator) => locator.evaluate((node) => getComputedStyle(node).opacity);
+  const star = page.locator(".star-button").first();
+  for (const [target, dims] of [
+    [page.locator("#theme-toggle"), page.locator("#theme-toggle")],
+    [star, star],
+    [page.locator(".switch").first(), page.locator(".switch .track").first()],
+  ]) {
+    await target.hover();
+    expect(await opacity(dims)).toBe("1");
+    await page.mouse.down();
+    expect(await opacity(dims)).toBe("0.6");
+    // Releasing elsewhere cancels the click.
+    await page.mouse.move(0, 0);
+    await page.mouse.up();
+    expect(await opacity(dims)).toBe("1");
+  }
 });
 
 test("fits narrow screens and keeps source controls and horizontal table scrolling usable", async ({ page }) => {

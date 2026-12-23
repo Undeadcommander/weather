@@ -5,8 +5,9 @@ import { fetchBrowserForecast, findBrowserLocations } from "../shared/browser-pr
 import {
   METRICS, atHour, averageReading, compareSources, conditionInfo, currentSummary, dateChoices, dateKey, detailLabel,
   displayNumber, formatGap, formatValue, gapAtHour, hourLabel, locationLabel,
-  hasSnow, normalizePreferences, snowForecast, timesForDay,
+  hasSnow, normalizePreferences, samePlace, snowForecast, timesForDay,
 } from "./model.js";
+import { packForecasts, savedNote, unpackForecasts, usable } from "./saved-forecasts.js";
 import { createChart } from "./chart.js";
 import { createDatePicker } from "./calendar.js";
 import { initializeTheme } from "./theme.js";
@@ -31,7 +32,8 @@ function readPreferences() {
 }
 
 const preferences = readPreferences();
-const state = { day: null, metric: "temp", time: null, results: new Map(), pending: new Map(), retries: new Map() };
+const FORECASTS_KEY = "skylens.forecasts.v1";
+const state = { day: null, metric: "temp", time: null, results: readForecasts(), pending: new Map(), retries: new Map() };
 // Upper-bound delays before each automatic retry; each is jittered to 75–100% of its value so
 // sources that failed together do not all retry at the same moment.
 const RETRY_DELAYS = [2_000, 5_000, 10_000];
@@ -45,6 +47,37 @@ function persist() {
   } catch {
     // Preferences are still available for this visit when storage is blocked.
   }
+}
+
+function readForecasts() {
+  try {
+    return unpackForecasts(JSON.parse(localStorage.getItem(FORECASTS_KEY)), preferences.location, Date.now());
+  } catch {
+    return new Map();
+  }
+}
+
+// Set when a fresh forecast arrives; saved once every source has answered, when the page is idle.
+let unsavedForecasts = false;
+const whenIdle = window.requestIdleCallback ?? ((run) => setTimeout(run, 200));
+function saveForecasts() {
+  unsavedForecasts = false;
+  whenIdle(() => {
+    const ids = inComparison().sort((a, b) => sourceRank(a) - sourceRank(b)).map(({ id }) => id);
+    const packed = packForecasts(ids, state.results, preferences.location, Date.now());
+    if (!packed) return;
+    try {
+      localStorage.setItem(FORECASTS_KEY, JSON.stringify(packed));
+    } catch {
+      // Without storage, the next visit waits for the providers as before.
+    }
+  });
+}
+
+function forgetForecasts() {
+  try {
+    localStorage.removeItem(FORECASTS_KEY);
+  } catch {}
 }
 
 function text(tag, value, className) {
@@ -334,6 +367,12 @@ function renderHero(hoveredTime = null) {
   for (const metric of ["humidity", "wind", "rain"]) {
     $(`hero-${metric}`).textContent = formatValue(displayNumber(summary?.[metric], metric, unit), metric, unit);
   }
+}
+
+const temperatureNote = $("hero-temperature-note").textContent;
+function renderSavedNote(active) {
+  const shown = active.map(({ id }) => state.results.get(id)).filter((result) => result?.status === "ok");
+  $("hero-temperature-note").textContent = savedNote(shown, isPending(active), Date.now()) ?? temperatureNote;
 }
 
 const renderDates = createDatePicker($("date-row"), day => {
@@ -635,6 +674,7 @@ function render() {
 
   renderSources(active, availableSources, metric);
   renderHero();
+  renderSavedNote(active);
   renderDates(choices, available, state.day);
   renderOptions();
   renderAnalysis(active);
@@ -645,6 +685,7 @@ function render() {
     announceWhenSettled = false;
     announce(`${availableSources.size} of ${active.length} sources reporting for the selected forecast in ${preferences.location.name}.`);
   }
+  if (unsavedForecasts && !isPending(active)) saveForecasts();
 }
 
 function withTimeout(signal, ms) {
@@ -690,6 +731,7 @@ async function requestForecast(source, location, signal, fresh = false) {
 async function fetchForecast(source, location, controller, fresh = false) {
   const previous = state.results.get(source);
   let result;
+  let failed = false;
   try {
     const payload = await requestForecast(source, location, controller.signal, fresh);
     if (payload.source !== source || !["ok", "unsupported"].includes(payload.status) || !Array.isArray(payload.rows)) {
@@ -697,15 +739,20 @@ async function fetchForecast(source, location, controller, fresh = false) {
     }
     result = { ...payload, byTime: new Map(payload.rows.map((row) => [row.t, row])) };
   } catch {
-    result = previous?.status === "ok" && Date.now() - previous.retrievedAt < 60 * 60_000
+    failed = true;
+    result = previous?.status === "ok" && usable(previous.retrievedAt, Date.now())
       ? { ...previous, stale: true }
       : { status: "unavailable" };
   }
   if (state.pending.get(source) !== controller || controller.signal.aborted) return;
   state.pending.delete(source);
-  state.results.set(source, { ...result, checkedAt: Date.now(), version: ++resultVersion });
-  if (result.status === "unavailable") scheduleRetry(source, location);
-  else clearRetry(source);
+  state.results.set(source, { ...result, failed, checkedAt: Date.now(), version: ++resultVersion });
+  if (failed) {
+    scheduleRetry(source, location);
+  } else {
+    clearRetry(source);
+    unsavedForecasts = true;
+  }
   announceWhenSettled = true;
   scheduleRender();
 }
@@ -716,7 +763,7 @@ function startForecast(source, fresh = false) {
   void fetchForecast(source, preferences.location, controller, fresh);
 }
 
-// Retries an unavailable source on its own, up to RETRY_DELAYS.length times.
+// Retries a source that failed (an earlier forecast may still be showing), up to RETRY_DELAYS.length times.
 function scheduleRetry(source, location) {
   const attempt = state.retries.get(source)?.attempt ?? 0;
   // Give up for now, but let a later failure (after the next normal reload) start over.
@@ -727,11 +774,14 @@ function scheduleRetry(source, location) {
   const timer = setTimeout(() => {
     state.retries.set(source, { attempt: attempt + 1 });
     if (!samePlace(preferences.location, location) || state.pending.has(source) ||
-        state.results.get(source)?.status !== "unavailable") return;
+        !state.results.get(source)?.failed) return;
     if (!canReport(source) || !inComparison().some(({ id }) => id === source)) {
       // Out of the comparison for now: forget the failure so bringing the source back loads it again
       // instead of showing "Temporarily unavailable" with no retry left to run.
-      state.results.delete(source);
+      // A kept earlier forecast stays, and is loaded again too.
+      const result = state.results.get(source);
+      if (result.status === "ok") result.checkedAt = 0;
+      else state.results.delete(source);
       clearRetry(source);
       scheduleRender();
       return;
@@ -759,12 +809,6 @@ function loadForecasts(force = false) {
     startForecast(id, force);
   }
   render();
-}
-
-// Whether two locations would return the same forecasts; labels such as the name may differ.
-function samePlace(a, b) {
-  return a.latitude === b.latitude && a.longitude === b.longitude &&
-    a.countryCode === b.countryCode && a.timezone === b.timezone;
 }
 
 // Approximate great-circle distance, accurate enough for distances of a few kilometres.
@@ -817,9 +861,12 @@ function chooseLocation(location) {
     state.results.clear();
     state.day = null;
     state.time = null;
+    forgetForecasts();
   } else {
+    // Load failed sources again now that their retries are cancelled.
     for (const [id, result] of state.results) {
       if (result.status === "unavailable") state.results.delete(id);
+      else if (result.failed) result.checkedAt = 0;
     }
   }
   preferences.location = location;
@@ -1083,6 +1130,9 @@ function scheduleHourTick() {
     scheduleHourTick();
   }, ended + HOUR - Date.now() + 50);
 }
+
+// iOS Safari applies :active styles (the press feedback) only on pages that listen for touches.
+document.addEventListener("touchstart", () => {}, { passive: true });
 
 setupSearch();
 loadForecasts();

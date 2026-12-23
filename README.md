@@ -39,7 +39,7 @@ You can add 30+ more in the app. Regional sources show *Outside coverage* outsid
 
 ## Privacy
 
-The website has no accounts, no tracking, and no cookies. Your settings and the last place you looked up stay in your browser until you change them. If you use device location, Skylens rounds it to about 100 meters, uses it only to request forecasts from the weather services, and keeps a recent copy for up to 30 days so repeat visits load faster. It forgets that copy if you turn location access off.
+The website has no accounts, no tracking, and no cookies. Your settings, the last place you looked up, and its latest forecast stay in your browser until you change them, so your next visit shows weather right away. If you use device location, Skylens rounds it to about 100 meters, uses it only to request forecasts from the weather services, and keeps a recent copy for up to 30 days so repeat visits load faster. It forgets that copy if you turn location access off.
 
 ## Credits
 

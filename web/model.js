@@ -71,6 +71,12 @@ export function locationLabel({ name, region, country }) {
   return context ? `${name}, ${context}` : name;
 }
 
+// Whether two locations would return the same forecasts; labels such as the name may differ.
+export function samePlace(a, b) {
+  return a.latitude === b.latitude && a.longitude === b.longitude &&
+    a.countryCode === b.countryCode && a.timezone === b.timezone;
+}
+
 export function normalizePreferences(value) {
   const ids = SOURCES.map(({ id }) => id);
   const saved = value?.location;
