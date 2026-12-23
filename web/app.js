@@ -123,7 +123,7 @@ function limitNote({ retryAt, daily }) {
 // The same note when every source waits for a limit. Most sources come through Open-Meteo, so they
 // reach it together.
 function sharedLimit(active) {
-  const notes = active.map(({ id }) => sourceStatus(id).message);
+  const notes = active.map(({ id }) => sourceStatus(id)).filter(({ status }) => status !== "outside").map(({ message }) => message);
   return notes.length && notes.every(Boolean) ? notes[0] : null;
 }
 
@@ -134,7 +134,7 @@ function sourceStatus(id) {
   const loading = state.pending.has(id);
   if (preferences.favoritesOnly && !preferences.favorites.includes(id)) return { status: "filtered", note: "Not a favorite", short: "" };
   if (!canReport(id) || result?.status === "unsupported") {
-    return { status: "outside", note: `Doesn’t cover ${placeName()}`, short: "Not covered here" };
+    return { status: "outside", note: `Doesn’t cover ${placeName()}`, short: "", message: "Not covered here" };
   }
   const limit = result?.status === "unavailable" && !loading && limitNote(result);
   if (limit) return { status: "unavailable", loading, note: limit, short: "", message: limit };
@@ -549,7 +549,9 @@ function render() {
   if (!waiting) delete document.documentElement.dataset.slow;
   $("main").classList.toggle("waiting", waiting);
   $("now").classList.toggle("waiting", waiting);
-  $("compare").classList.toggle("dense", active.length > 6);
+  const rowCount = view.sources.filter(({ status }) => status !== "outside").length;
+  $("compare").classList.toggle("dense", rowCount > 6);
+  $("compare").classList.toggle("packed", rowCount > 12);
   renderPlace();
   renderSources();
   renderNow(waiting, current);

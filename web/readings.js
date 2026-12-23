@@ -14,6 +14,7 @@ export function createReadings(onHighlight) {
   function createRow({ id, slot, ...names }) {
     const row = document.createElement("tr");
     row.dataset.source = id;
+    row.classList.toggle("long-name", names.name.length > 19);
     const head = document.createElement("th");
     head.scope = "row";
     const name = text("span", "", "row-name");
@@ -74,7 +75,7 @@ export function createReadings(onHighlight) {
       }
       const alike = new Map();
       for (const source of sources) if (source.message) alike.set(source.message, [...alike.get(source.message) ?? [], source]);
-      const folded = [...alike].filter(([, group]) => group.length >= 4);
+      const folded = [...alike].filter(([, group]) => group.length >= 2);
       const hidden = new Set(folded.flatMap(([, group]) => group));
       for (const value of shared.keys()) if (!folded.some(([message]) => message === value)) shared.delete(value);
       const own = sources.map((source) => {

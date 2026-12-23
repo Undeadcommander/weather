@@ -439,6 +439,8 @@ button:not(:disabled, [aria-disabled="true"]):active, a:active, .location-option
 /* The lanes share the height. Sources that give a chance get more of it, for their graph. */
 .lanes { --graph: 36px; --plain: 36px; display: grid; flex: 1; gap: 10px; cursor: crosshair; }
 .dense .lanes { gap: 8px; }
+.packed .lanes { --graph: 28px; --plain: 28px; gap: 5px; }
+.packed .lane-name { font-size: .8125rem; line-height: 1.05; }
 .lane { display: grid; grid-template: 1fr / 150px minmax(0, 1fr); gap: 10px; align-items: stretch; }
 .lane-name { display: flex; align-items: center; gap: 8px; font-size: .84375rem; font-weight: 700; line-height: 1.2; }
 .strip { position: relative; overflow: hidden; border-radius: 9px; box-shadow: inset 0 0 0 1px var(--line); container-type: size; }
@@ -525,6 +527,17 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
 .dense thead th { height: 30px; }
 .dense tbody th { font-size: .84375rem; line-height: 1.15; }
 .dense .verdict { height: 62px; }
+/* A dozen sources or more: one short line each, so the whole table fits beside the chart. */
+.packed tbody :is(th, td) { height: 29px; }
+.packed td { font-size: .875rem; }
+.packed tbody th { font-size: .8125rem; line-height: 1.05; white-space: nowrap; }
+.packed .row-name small { font-size: .75rem; }
+.packed td .icon { width: 18px; height: 18px; }
+.packed .long-name .wide { display: none; }
+.packed .long-name .narrow { display: inline; }
+.packed .verdict { height: 58px; }
+.packed .comparison.shows-strips { min-height: 100%; }
+.packed .comparison:not(.shows-strips) { max-height: max(var(--card), min(900px, 100dvh - 32px)); }
 /* A name with a note under it uses its short form, so the row keeps its height. */
 .row-name:has(small:not([hidden])) .wide { display: none; }
 .row-name:has(small:not([hidden])) .narrow { display: inline; }
@@ -605,6 +618,7 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
   .readings .line-key { width: 14px; }
   .dense .verdict { height: 58px; }
   .dense :is(th, td) { height: 39px; }
+  .packed tbody :is(th, td) { height: 29px; }
 }
 @media (max-width: 1100px) {
   .source-list { display: block; }
@@ -697,7 +711,7 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
   .lanes { --graph: 38px; --plain: 38px; gap: 8px; }
   .lanes.few { --graph: 84px; --plain: 34px; }
   .lane { grid-template-columns: 106px minmax(0, 1fr); gap: 6px; }
-  .lane-name { gap: 5px; font-size: .78125rem; white-space: nowrap; }
+  .lane-name, .packed .lane-name { gap: 5px; font-size: .78125rem; white-space: nowrap; }
   .run { justify-content: center; padding-inline: 0; }
   .run-line { justify-content: center; }
   .run:not([data-weather="none"]) .run-name, .run.one:not(.alone) .run-line { display: none; }
@@ -710,6 +724,7 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
   .verdict.single .verdict-main strong { font-size: 1.375rem; }
   .verdict.long .verdict-main strong { font-size: 1.125rem; }
   th, td, .dense :is(th, td) { height: 44px; }
+  .packed tbody :is(th, td) { height: 34px; }
   td { font-size: .90625rem; }
   thead th, .dense thead th { height: 34px; font-size: .75rem; }
   thead i { display: block; }
@@ -730,6 +745,7 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
   .row-name { gap: 4px; }
   .line-key { width: 10px; }
   tbody th, .dense tbody th { font-size: .78125rem; }
+  .packed tbody th { font-size: .75rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, ::backdrop { animation-duration: .01ms !important; transition-duration: .01ms !important; }

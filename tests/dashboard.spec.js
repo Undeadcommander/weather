@@ -126,6 +126,19 @@ async function openSettings(page) {
   if (!await page.locator("#settings-panel").isVisible()) await page.getByRole("button", { name: "Settings", exact: true }).click();
   return page.locator("#settings-panel");
 }
+// A short fingerprint: comparing whole pictures as text can take the test runner many seconds.
+const chartPicture = (page) => page.locator("#chart").evaluate((canvas) =>
+  [...canvas.toDataURL()].reduce((hash, letter) => Math.imul(hash, 31) + letter.charCodeAt(0) | 0, 0));
+// The chart draws itself in at first, so a picture of it only counts once it stops changing.
+async function settled(pixels) {
+  let last;
+  await expect.poll(async () => {
+    const previous = last;
+    last = await pixels();
+    return last === previous;
+  }, { intervals: [250] }).toBe(true);
+  return last;
+}
 const metric = (page, name) => page.getByRole("button", { name, exact: true });
 const hourAt = (box, hour) => ({ x: 42 + (box.width - 48) * hour / 23, y: 120 });
 
@@ -331,8 +344,8 @@ test.describe("on a touch phone", () => {
     await initialForecast(page);
     const legend = page.getByRole("group", { name: "Highlight a source on the chart" });
     await expect(legend.getByRole("button")).toHaveText(["NWS", "Open-Meteo", "MET Norway"]);
-    const pixels = () => page.locator("#chart").evaluate((canvas) => canvas.toDataURL());
-    const before = await pixels();
+    const pixels = () => chartPicture(page);
+    const before = await settled(pixels);
     await legend.getByRole("button", { name: "NWS" }).tap();
     await expect(legend.getByRole("button", { name: "NWS" })).toHaveAttribute("aria-pressed", "true");
     await expect.poll(pixels).not.toBe(before);
@@ -345,9 +358,9 @@ test.describe("on a touch phone", () => {
 test("pointing at a source in the table fades the other lines", async ({ page }) => {
   await mockDashboard(page);
   await initialForecast(page);
-  const pixels = () => page.locator("#chart").evaluate((canvas) => canvas.toDataURL());
+  const pixels = () => chartPicture(page);
   await page.locator(".footer").hover();
-  const before = await pixels();
+  const before = await settled(pixels);
   await readingRow(page, "nws").hover();
   await expect.poll(pixels).not.toBe(before);
   await page.locator(".footer").hover();
@@ -600,6 +613,39 @@ test("the readings card holds every source, whatever the window size", async ({ 
   }
 });
 
+for (const [width, height] of [[2133, 1240], [1100, 1200], [390, 844], [320, 740]]) {
+  test(`every source on keeps the table compact at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const elsewhere = new Set(SOURCES.filter(({ id, region }) => region === "europe" || id === "hrdpsw").map(({ id }) => id));
+    await mockDashboard(page, { forecast: async (route, source) => {
+      if (!elsewhere.has(source)) return false;
+      await route.fulfill({ status: 400, json: { error: true, reason: "No data is available for this location" }, headers: { "Access-Control-Allow-Origin": "*" } });
+      return true;
+    } });
+    await initialForecast(page);
+    const dialog = await openSources(page);
+    for (const { name } of SOURCES) await dialog.getByRole("switch", { name: `Compare ${name}`, exact: true }).check();
+    await closeSources(page);
+    const covered = SOURCES.length - elsewhere.size;
+    await expectReporting(page, covered);
+    const rows = page.locator("#detail-rows tr");
+    await expect(rows).toHaveCount(covered + 1);
+    await expect(rows.last()).toHaveText(`${elsewhere.size} more sourcesNot covered here`);
+    const heights = await rows.evaluateAll((all) => all.map((row) => row.getBoundingClientRect().height));
+    expect(Math.max(...heights)).toBeLessThanOrEqual(width > 560 ? 30 : 35);
+    expect(await page.locator("#detail-rows .row-name").evaluateAll((names) => names.filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent))).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    for (const name of ["Temp", "Precipitation"]) {
+      await metric(page, name).click();
+      if (width > 980) {
+        const [chart, table] = await Promise.all(["#comparison", "#readings"].map((id) => page.locator(id).boundingBox()));
+        expect(Math.abs(chart.height - table.height), name).toBeLessThanOrEqual(1);
+      }
+      if (width === 2133) expect(await page.evaluate(() => document.documentElement.scrollHeight), name).toBe(height);
+    }
+  });
+}
+
 test("sources out for the day share one row, and today starts where the others do", async ({ page }) => {
   await mockDashboard(page, { forecast: async (route, source) => {
     if (["nws", "met-norway"].includes(source)) return false;
@@ -699,7 +745,7 @@ test("another day's lines draw in from the left, and nothing else moves", async 
   await mockDashboard(page, { fixedTime: false });
   await initialForecast(page);
   await page.clock.pauseAt(START + 60_000);
-  const pixels = () => page.locator("#chart").evaluate((canvas) => canvas.toDataURL());
+  const pixels = () => chartPicture(page);
   const settle = async () => { await page.clock.runFor(600); return pixels(); };
   // How much of each half clearly differs from the finished chart. Clipping changes the shade of some edges.
   const halves = () => page.locator("#chart").evaluate((canvas) => {
@@ -787,7 +833,7 @@ test("lines faded for a picked source come back at full strength when it goes aw
   await page.clock.pauseAt(START + 60_000);
   const settled = async () => {
     await page.clock.runFor(600);
-    return page.locator("#chart").evaluate((canvas) => canvas.toDataURL());
+    return chartPicture(page);
   };
   const name = (id) => page.locator(`#legend [data-source="${id}"]`);
   await name("nws").click();
