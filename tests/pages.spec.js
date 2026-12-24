@@ -140,7 +140,7 @@ test("Pages can compare all individual models through their reported forecast ra
   for (const id of ["jma", "meteofrance"]) {
     await expect(readingRow(page, id)).toContainText("—");
   }
-  await page.getByRole("button", { name: "Temp", exact: true }).click();
+  await page.locator(".metrics").getByRole("button", { name: "Temp", exact: true }).click();
   await page.getByRole("button", { name: /^Wed 25/ }).click();
   // The longest forecasts end at 9 AM on the last day.
   const chart = page.locator("#chart");

@@ -169,6 +169,10 @@ export function createStrips(onHover, onSelect) {
           { duration: DRAW_MS, easing: "cubic-bezier(.5, 1, .89, 1)" });
       }
     },
+    // The picked source keeps its strength while the others fade, like the chart's lines.
+    highlight(id) {
+      for (const [source, { lane }] of entries) lane.classList.toggle("faded", id !== null && source !== id);
+    },
     show(index) {
       for (const { cursor } of entries.values()) {
         cursor.toggleAttribute("hidden", index < 0);

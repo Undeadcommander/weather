@@ -163,10 +163,10 @@
           <thead><tr>
             <th scope="col">Source</th>
             <th scope="col">Sky</th>
-            <th scope="col">Temp</th>
-            <th scope="col"><abbr title="Chance of precipitation">Precip.</abbr> <i>%</i></th>
-            <th scope="col">Wind <i id="wind-unit"></i></th>
-            <th scope="col"><span class="wide">Humidity</span><span class="narrow">Hum.</span> <i>%</i></th>
+            <th scope="col"><button type="button" data-sort="temp">Temp</button></th>
+            <th scope="col"><button type="button" data-sort="rain"><abbr title="Chance of precipitation">Precip.</abbr> <i>%</i></button></th>
+            <th scope="col"><button type="button" data-sort="wind">Wind <i id="wind-unit"></i></button></th>
+            <th scope="col"><button type="button" data-sort="humidity"><span class="wide">Humidity</span><span class="narrow">Hum.</span> <i>%</i></button></th>
           </tr></thead>
           <tbody id="detail-rows"></tbody>
         </table>
@@ -182,7 +182,10 @@
     <div class="sources-head">
       <h2 id="sources-heading" tabindex="-1">Sources</h2>
       <label class="field"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="source-query" type="search" aria-label="Search sources" autocomplete="off" spellcheck="false"></label>
-      <button id="include-all" class="include-all" type="button"></button>
+      <div class="source-presets">
+        <button id="include-all" class="preset" type="button"></button>
+        <button id="reset-sources" class="preset" type="button"></button>
+      </div>
       <label class="favorites-only"><span>Compare favorites only</span><span class="switch"><input id="favorites-only" type="checkbox" role="switch"><span class="track"></span></span></label>
       <button class="square" type="button" data-close aria-label="Close sources"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
     </div>

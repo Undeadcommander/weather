@@ -5,7 +5,7 @@ import { REGIONS, lineStyle } from "./model.js";
 const plain = (value) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const coverage = (source) => source.coverage.replace(/ via (Open-Meteo|Bright Sky)$/, "").replace(/^Global · /, "");
 
-export function createSourcesPanel({ onOpen, onToggle, onFavorite, onFavoritesOnly, onIncludeAll }) {
+export function createSourcesPanel({ onOpen, onToggle, onFavorite, onFavoritesOnly, onIncludeAll, onReset }) {
   const dialog = $("sources");
   const query = $("source-query");
   const cards = new Map();
@@ -74,6 +74,10 @@ export function createSourcesPanel({ onOpen, onToggle, onFavorite, onFavoritesOn
   includeAll.addEventListener("click", () => {
     if (includeAll.getAttribute("aria-disabled") !== "true") onIncludeAll();
   });
+  const reset = $("reset-sources");
+  reset.addEventListener("click", () => {
+    if (reset.getAttribute("aria-disabled") !== "true") onReset();
+  });
   for (const button of document.querySelectorAll("[data-open-sources]")) {
     button.addEventListener("click", () => {
       onOpen();
@@ -101,7 +105,8 @@ export function createSourcesPanel({ onOpen, onToggle, onFavorite, onFavoritesOn
 
   // statusOf(id) returns { status, note, loading }; covers(region) whether the group reaches the place;
   // include is what the button for all sources can do: "add", "undo", or "none" once they are all on.
-  return function update({ enabled, favorites, favoritesOnly, slots }, statusOf, covers, place, include) {
+  // reset is the same for the defaults: "reset", "undo", or "none" while only they are on.
+  return function update({ enabled, favorites, favoritesOnly, slots }, statusOf, covers, place, { include, reset: defaults }) {
     for (const [id, { card, description, status, favorite, input }] of cards) {
       const on = enabled.includes(id);
       const isFavorite = favorites.includes(id);
@@ -124,5 +129,7 @@ export function createSourcesPanel({ onOpen, onToggle, onFavorite, onFavoritesOn
     $("favorites-only").checked = favoritesOnly;
     includeAll.textContent = { add: "Include all sources in my area", undo: "Undo include all", none: "All sources in your area are on" }[include];
     includeAll.setAttribute("aria-disabled", String(include === "none"));
+    reset.textContent = defaults === "undo" ? "Undo reset" : "Reset to default";
+    reset.setAttribute("aria-disabled", String(defaults === "none"));
   };
 }

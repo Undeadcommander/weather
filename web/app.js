@@ -193,10 +193,25 @@ function areaSources() {
     regionCovers(REGIONS.find(({ id }) => id === source.region), preferences.location)).map(({ id }) => id);
 }
 
-// The sources "Include all" switched on, and the choice before it, which can be brought back until
-// something else is chosen.
+// The sources "Include all" switched on. earlier is the choice before that button or the one for the
+// defaults, which can be brought back until something else is chosen; by says which button it was.
 let included = new Set();
-let beforeInclude = null;
+let earlier = null;
+const DEFAULT_SOURCES = normalizePreferences().enabled;
+
+function rememberSources(by) {
+  const { enabled, favoritesOnly, slots } = preferences;
+  earlier = { by, enabled, favoritesOnly, slots };
+}
+
+function restoreSources() {
+  preferences.favoritesOnly = earlier.favoritesOnly;
+  preferences.slots = earlier.slots;
+  enable(earlier.enabled);
+  included.clear();
+  earlier = null;
+  announce("Your earlier sources are back.");
+}
 
 function enable(ids) {
   preferences.enabled = ids;
@@ -208,25 +223,31 @@ const updateSourcesPanel = createSourcesPanel({
   onOpen: renderSourceCards,
   onToggle({ id }, on) {
     included.delete(id);
-    beforeInclude = null;
+    earlier = null;
     enable(on ? [...preferences.enabled, id] : preferences.enabled.filter((other) => other !== id));
     loadForecasts();
   },
   onIncludeAll() {
-    if (beforeInclude) {
-      preferences.favoritesOnly = beforeInclude.favoritesOnly;
-      enable(beforeInclude.enabled);
-      included.clear();
-      beforeInclude = null;
-      announce("Your earlier sources are back.");
-    } else {
-      const { enabled, favoritesOnly } = preferences;
+    if (earlier?.by === "include") restoreSources();
+    else {
+      const { enabled } = preferences;
+      rememberSources("include");
       included = new Set(areaSources().filter((id) => !enabled.includes(id)));
-      beforeInclude = { enabled, favoritesOnly };
       // The filter would hide what was just switched on.
       preferences.favoritesOnly = false;
       enable([...enabled, ...included]);
       announce("All sources in your area are on.");
+    }
+    loadForecasts();
+  },
+  onReset() {
+    if (earlier?.by === "reset") restoreSources();
+    else {
+      rememberSources("reset");
+      included.clear();
+      preferences.favoritesOnly = false;
+      enable(DEFAULT_SOURCES);
+      announce("Only the default sources are on.");
     }
     loadForecasts();
   },
@@ -240,7 +261,7 @@ const updateSourcesPanel = createSourcesPanel({
     announce(wasFavorite ? `${name} removed from favorites.` : `${name} added to favorites.`);
   },
   onFavoritesOnly(on) {
-    beforeInclude = null;
+    earlier = null;
     preferences.favoritesOnly = on;
     persist();
     loadForecasts();
@@ -248,8 +269,12 @@ const updateSourcesPanel = createSourcesPanel({
 });
 
 function renderSourceCards() {
-  updateSourcesPanel(preferences, sourceStatus, (region) => regionCovers(region, preferences.location), placeName(),
-    beforeInclude ? "undo" : !preferences.favoritesOnly && areaSources().every((id) => preferences.enabled.includes(id)) ? "none" : "add");
+  const { enabled, favoritesOnly } = preferences;
+  const isDefault = !favoritesOnly && enabled.length === DEFAULT_SOURCES.length && DEFAULT_SOURCES.every((id) => enabled.includes(id));
+  updateSourcesPanel(preferences, sourceStatus, (region) => regionCovers(region, preferences.location), placeName(), {
+    include: earlier?.by === "include" ? "undo" : !favoritesOnly && areaSources().every((id) => enabled.includes(id)) ? "none" : "add",
+    reset: earlier?.by === "reset" ? "undo" : isDefault ? "none" : "reset",
+  });
 }
 
 function renderSources() {
@@ -441,18 +466,33 @@ function renderComparison(waiting) {
   }
 }
 
-const highlight = () => chart.highlight([state.pointed, state.pinned].find((id) => id && view.availableSources.has(id)) ?? null);
+function highlight() {
+  const id = [state.pointed, state.pinned].find((source) => source && view.availableSources.has(source)) ?? null;
+  chart.highlight(id);
+  strips.highlight(id);
+}
+// Picks a source out of the chart, from its name below the chart or its row in the readings.
+function pin(id) {
+  state.pinned = state.pinned === id ? null : id;
+  for (const button of $("legend").children) button.setAttribute("aria-pressed", String(button.dataset.source === state.pinned));
+  readings.pick(state.pinned);
+  highlight();
+}
 $("legend").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-source]");
-  if (!button) return;
-  state.pinned = state.pinned === button.dataset.source ? null : button.dataset.source;
-  for (const other of $("legend").children) other.setAttribute("aria-pressed", String(other.dataset.source === state.pinned));
-  highlight();
+  if (button) pin(button.dataset.source);
 });
 
-const readings = createReadings((id) => {
-  state.pointed = id;
-  highlight();
+const readings = createReadings({
+  onHighlight(id) {
+    state.pointed = id;
+    highlight();
+  },
+  onPick: pin,
+  onSort(label, down) {
+    showHour();
+    announce(label ? `Sources sorted by ${label}, ${down ? "highest" : "lowest"} first.` : "Sources in their usual order.");
+  },
 });
 const hoverHour = (index) => {
   state.hover = index === null ? null : view.times[index];
@@ -471,7 +511,7 @@ function showHour() {
   const heading = time === null ? choiceLabel : detailLabel(time, timezone);
   const empty = reportingSources.length ? null :
     active.length || waiting ? { title: "", note: "" } : { title: "No sources on", note: "Choose a source to see its forecast" };
-  const verdict = readings.show(view, time, heading, empty);
+  const verdict = readings.show(view, time, heading, empty, state.time);
   if (metric === "precip") {
     chart.leave();
     strips.show(index);
@@ -616,6 +656,7 @@ function render() {
   renderOptions();
   renderComparison(waiting);
   showHour();
+  readings.pick(state.pinned);
   highlight();
 
   if (announceWhenSettled && !isPending(active)) {
@@ -701,7 +742,7 @@ async function fetchForecast(source, location, controller, fresh = false) {
   if (result.status === "unsupported" && included.delete(source)) {
     enable(preferences.enabled.filter((id) => id !== source));
     // Nothing was added after all, so there is nothing to undo.
-    if (!included.size && !beforeInclude?.favoritesOnly) beforeInclude = null;
+    if (!included.size && earlier?.by === "include" && !earlier.favoritesOnly) earlier = null;
   }
   const version = result.byTime === previous?.byTime ? previous?.version : ++resultVersion;
   state.results.set(source, { ...result, ...limit, failed, checkedAt: Date.now(), version });
@@ -863,7 +904,7 @@ function chooseLocation(location) {
     state.hover = null;
     forgetForecasts();
     included.clear();
-    beforeInclude = null;
+    earlier = null;
   } else {
     // Load failed sources again now that their retries are cancelled.
     allowOpenMeteoProbe();

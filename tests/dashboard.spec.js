@@ -142,7 +142,7 @@ async function settled(pixels) {
   }, { intervals: [250] }).toBe(true);
   return last;
 }
-const metric = (page, name) => page.getByRole("button", { name, exact: true });
+const metric = (page, name) => page.locator(".metrics").getByRole("button", { name, exact: true });
 const hourAt = (box, hour) => ({ x: 42 + (box.width - 48) * hour / 23, y: 120 });
 
 test("compares individual models in the Worker build and preserves model choices", async ({ page }) => {
@@ -907,15 +907,105 @@ test("lines faded for a picked source come back at full strength when it goes aw
   const name = (id) => page.locator(`#legend [data-source="${id}"]`);
   await name("nws").click();
   await settled();
-  await page.getByRole("button", { name: "Precipitation", exact: true }).click();
+  await page.locator(".metrics").getByRole("button", { name: "Precipitation", exact: true }).click();
   await toggleSource(page, "National Weather Service", false);
   await settled();
-  await page.getByRole("button", { name: "Temp", exact: true }).click();
+  await page.locator(".metrics").getByRole("button", { name: "Temp", exact: true }).click();
   const returned = await settled();
   await name("open-meteo").click();
   expect(await settled()).not.toBe(returned);
   await name("open-meteo").click();
   expect(await settled()).toBe(returned);
+});
+
+test("a source picked from its row stays highlighted in the chart, the strips and the table", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  const row = (id) => page.locator(`#detail-rows [data-source="${id}"]`);
+  const plain = await chartPicture(page);
+  await row("nws").locator("td").nth(1).click();
+  await page.mouse.move(2, 2);
+  await expect(row("nws").getByRole("button")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => chartPicture(page)).not.toBe(plain);
+  await metric(page, "Precipitation").click();
+  await expect(page.locator(".lane:not(.faded)")).toHaveCount(1);
+  await expect(page.locator('.lane[data-source="nws"]')).not.toHaveClass(/faded/);
+
+  // From the keyboard, another one takes over; the same one again lets go.
+  await row("met-norway").getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await expect(row("nws").getByRole("button")).toHaveAttribute("aria-pressed", "false");
+  await expect(row("met-norway")).toHaveClass(/picked/);
+  await expect(row("met-norway").getByRole("button")).toBeFocused();
+  const { violations } = await new AxeBuilder({ page }).include("#readings").analyze();
+  expect(violations).toEqual([]);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".lane.faded, tr.picked")).toHaveCount(0);
+  await metric(page, "Temp").click();
+  await expect.poll(() => chartPicture(page)).toBe(plain);
+});
+
+test("the readings sort by any value, for the chosen hour, with missing values last", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  const order = () => page.locator("#detail-rows tr").evaluateAll((rows) => rows.map(({ dataset }) => dataset.source));
+  const header = (name) => page.locator("thead").getByRole("button", { name });
+  const usual = ["nws", "open-meteo", "met-norway"];
+  expect(await order()).toEqual(usual);
+  await header("Temp").click();
+  expect(await order()).toEqual(["met-norway", "open-meteo", "nws"]);
+  await expect(page.locator("thead th").nth(2)).toHaveAttribute("aria-sort", "descending");
+  await expect(page.locator("#announcement")).toHaveText("Sources sorted by temperature, highest first.");
+
+  // At 2 PM the National Weather Service is the warmest. Hovering an hour leaves the rows in place.
+  const plot = await page.locator("#plot").boundingBox();
+  await page.mouse.move(plot.x + plot.width / 2, plot.y + 100);
+  await expect(page.locator("#hour")).not.toContainText("9 AM");
+  expect(await order()).toEqual(["met-norway", "open-meteo", "nws"]);
+  await page.mouse.move(2, 2);
+  for (let i = 0; i < 5; i++) await page.locator("#hour-on").click();
+  await expect(page.locator("#hour")).toContainText("2 PM");
+  expect(await order()).toEqual(["nws", "met-norway", "open-meteo"]);
+
+  await header("Temp").click();
+  expect(await order()).toEqual(["open-meteo", "met-norway", "nws"]);
+  await header("Temp").click();
+  expect(await order()).toEqual(usual);
+  await expect(page.locator("thead [aria-sort]")).toHaveCount(0);
+  // MET Norway gives no chance of precipitation.
+  await header(/Precip/).click();
+  expect((await order()).at(-1)).toBe("met-norway");
+  await header(/Precip/).click();
+  expect((await order()).at(-1)).toBe("met-norway");
+});
+
+test("the default sources come back with one button, also after a reload, and that can be undone", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  let dialog = await openSources(page);
+  const reset = page.locator("#reset-sources");
+  await expect(reset).toHaveAttribute("aria-disabled", "true");
+  await page.locator("#include-all").click();
+  await expect(reset).toHaveAttribute("aria-disabled", "false");
+  await page.reload();
+  await expect.poll(() => page.locator("#detail-rows tr").count()).toBeGreaterThan(15);
+  dialog = await openSources(page);
+  const on = () => dialog.locator("li:has([role=switch]:checked)").evaluateAll((cards) => cards.map(({ dataset }) => dataset.source).sort());
+  const slots = () => page.evaluate(() => JSON.parse(localStorage.getItem("skylens.preferences.v1")).slots);
+  const [all, lines] = [await on(), await slots()];
+  await reset.click();
+  expect(await on()).toEqual(["met-norway", "nws", "open-meteo"]);
+  await initialForecast(page);
+  await expect(reset).toHaveText("Undo reset");
+  await reset.click();
+  expect(await on()).toEqual(all);
+  // Every source has its old line again.
+  expect(await slots()).toEqual(lines);
+  await expect(reset).toHaveText("Reset to default");
+  await reset.click();
+  await dialog.getByRole("switch", { name: "Compare NOAA GFS", exact: true }).setChecked(true);
+  await expect(reset).toHaveText("Reset to default");
+  await expect(reset).toHaveAttribute("aria-disabled", "false");
 });
 
 test("only one header panel is open at a time, from the keyboard too", async ({ page }) => {
