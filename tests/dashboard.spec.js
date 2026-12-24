@@ -127,7 +127,7 @@ async function openSettings(page) {
   return page.locator("#settings-panel");
 }
 // A short fingerprint: comparing whole pictures as text can take the test runner many seconds.
-const chartPicture = (page) => page.locator("#chart").evaluate((canvas) =>
+const chartPicture = (page, canvas = "#chart") => page.locator(canvas).evaluate((canvas) =>
   [...canvas.toDataURL()].reduce((hash, letter) => Math.imul(hash, 31) + letter.charCodeAt(0) | 0, 0));
 // The chart draws itself in at first, so a picture of it only counts once it stops changing.
 async function settled(pixels) {
@@ -613,10 +613,11 @@ test("the readings card holds every source, whatever the window size", async ({ 
   }
 });
 
-for (const [width, height] of [[2133, 1240], [1100, 1200], [390, 844], [320, 740]]) {
+// At 1440px every source covers the place. 844px is a phone on its side.
+for (const [width, height, everywhere] of [[2133, 1240], [1100, 1200], [390, 844], [320, 740], [1440, 900, true], [844, 390]]) {
   test(`every source on keeps the table compact at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    const elsewhere = new Set(SOURCES.filter(({ id, region }) => region === "europe" || id === "hrdpsw").map(({ id }) => id));
+    const elsewhere = new Set(everywhere ? [] : SOURCES.filter(({ id, region }) => region === "europe" || id === "hrdpsw").map(({ id }) => id));
     await mockDashboard(page, { forecast: async (route, source) => {
       if (!elsewhere.has(source)) return false;
       await route.fulfill({ status: 400, json: { error: true, reason: "No data is available for this location" }, headers: { "Access-Control-Allow-Origin": "*" } });
@@ -629,19 +630,22 @@ for (const [width, height] of [[2133, 1240], [1100, 1200], [390, 844], [320, 740
     const covered = SOURCES.length - elsewhere.size;
     await expectReporting(page, covered);
     const rows = page.locator("#detail-rows tr");
-    await expect(rows).toHaveCount(covered + 1);
-    await expect(rows.last()).toHaveText(`${elsewhere.size} more sourcesNot covered here`);
+    await expect(rows).toHaveCount(covered + (everywhere ? 0 : 1));
+    if (!everywhere) await expect(rows.last()).toHaveText(`${elsewhere.size} more sourcesNot covered here`);
     const heights = await rows.evaluateAll((all) => all.map((row) => row.getBoundingClientRect().height));
     expect(Math.max(...heights)).toBeLessThanOrEqual(width > 560 ? 30 : 35);
     expect(await page.locator("#detail-rows .row-name").evaluateAll((names) => names.filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent))).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     for (const name of ["Temp", "Precipitation"]) {
       await metric(page, name).click();
-      if (width > 980) {
+      // With every row the table is taller than the window, and the chart stays in view beside it.
+      if (width > 980 && !everywhere) {
         const [chart, table] = await Promise.all(["#comparison", "#readings"].map((id) => page.locator(id).boundingBox()));
         expect(Math.abs(chart.height - table.height), name).toBeLessThanOrEqual(1);
       }
       if (width === 2133) expect(await page.evaluate(() => document.documentElement.scrollHeight), name).toBe(height);
+      const spill = await page.locator("#comparison").evaluate((card) => Math.max(...[...card.children].map((part) => part.getBoundingClientRect().bottom)) - card.getBoundingClientRect().bottom);
+      expect(spill, `${name} stays in its card`).toBeLessThanOrEqual(0);
     }
   });
 }
@@ -660,6 +664,13 @@ test("sources out for the day share one row, and today starts where the others d
   for (const name of ["ECMWF IFS", "NOAA GFS", "DWD ICON"]) await dialog.getByRole("switch", { name: `Compare ${name}`, exact: true }).check();
   await closeSources(page);
   await expect(page.locator("#detail-rows tr")).toHaveCount(3);
+  // Eight are on, but three rows need no squeezing.
+  await openSources(page);
+  for (const name of ["Canada GEM", "UK Met Office"]) await dialog.getByRole("switch", { name: `Compare ${name}`, exact: true }).check();
+  await expect(page.locator("#detail-rows tr").last()).toHaveText(/^6 more sources/);
+  await expect(page.locator("#compare")).not.toHaveClass(/dense|packed/);
+  for (const name of ["Canada GEM", "UK Met Office"]) await dialog.getByRole("switch", { name: `Compare ${name}`, exact: true }).uncheck();
+  await closeSources(page);
   await expect(page.locator("#detail-rows tr").last()).toHaveText(/^4 more sourcesDaily limit reached, back at/);
   await metric(page, "Precipitation").click();
   await expect(page.locator(".lane")).toHaveCount(2);
@@ -1704,7 +1715,61 @@ test("the last of two quick theme choices wins, with one change", async ({ page 
   await page.waitForTimeout(500);
   await expect(page.locator('.theme[aria-pressed="true"]')).toHaveText("Clear Coast");
   await expect(page.locator("html")).not.toHaveAttribute("data-palette", /.*/);
-  expect(await page.evaluate(() => window.changes)).toBe(before + 1);
+  await expect.poll(() => page.evaluate(() => window.changes)).toBe(before + 1);
+});
+
+test("the northern lights move only in their theme, on screen, and with motion welcome", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
+  await mockDashboard(page);
+  await initialForecast(page);
+  const lights = page.locator("#aurora");
+  const picture = () => chartPicture(page, "#aurora");
+  const moves = async () => {
+    const before = await picture();
+    await page.waitForTimeout(300);
+    return await picture() !== before;
+  };
+  await expect(lights).toBeVisible();
+  await expect.poll(moves).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 400 });
+  await page.evaluate(() => scrollTo(0, 400));
+  await expect.poll(moves).toBe(false);
+  await page.evaluate(() => scrollTo(0, 0));
+  await expect.poll(moves).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await expect.poll(moves).toBe(false);
+  await expect(lights).toBeVisible();
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
+  await expect.poll(moves).toBe(true);
+  await chooseTheme(page, "Full Moon");
+  await expect(lights).toBeHidden();
+  expect(await moves()).toBe(false);
+  await chooseTheme(page, "Northern Lights");
+  await expect(lights).toBeVisible();
+  await expect.poll(moves).toBe(true);
+  // The switch stops them, also on the next visit, and shows only with this theme.
+  const toggle = page.getByRole("switch", { name: "Moving lights" });
+  await openSettings(page);
+  await toggle.uncheck();
+  await expect.poll(moves).toBe(false);
+  await page.reload();
+  await initialForecast(page);
+  await expect(lights).toBeVisible();
+  expect(await moves()).toBe(false);
+  await openSettings(page);
+  await toggle.check();
+  await expect.poll(moves).toBe(true);
+  await page.getByRole("button", { name: "Thunderstorm" }).click();
+  await expect(toggle).toBeHidden();
+  await page.getByRole("button", { name: "Northern Lights" }).click();
+  await expect(toggle).toBeVisible();
+  // Still from the start for someone who asked for that, but not empty.
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await page.reload();
+  await initialForecast(page);
+  expect(await moves()).toBe(false);
+  expect(await lights.evaluate((canvas) => canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.some(Boolean))).toBe(true);
 });
 
 // Axe can't judge words over a picture, so this compares them with the pixels behind them.
@@ -1798,7 +1863,7 @@ test("every theme passes accessibility checks", async ({ page }) => {
     // A broken picture shows nothing and reports no error, so try to open it.
     await page.evaluate(() => {
       const picture = new Image();
-      picture.src = getComputedStyle(document.querySelector(".band"), "::before").backgroundImage.slice(5, -2);
+      picture.src = getComputedStyle(document.querySelector(".sky"), "::after").backgroundImage.slice(5, -2);
       return picture.decode();
     });
     await openSettings(page);

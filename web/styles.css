@@ -284,17 +284,21 @@ button:not(:disabled, [aria-disabled="true"]):active, a:active, .location-option
 /* Header */
 .band { position: relative; color: var(--band-ink); background: linear-gradient(var(--sky-1), var(--sky-2)); }
 /* Each theme's own weather, drawn at the right. It fades in after the words, and on narrower windows moves right to keep clear of them. */
-.band::before {
-  content: "";
+.sky {
+  --shift: min(0px, 100vw - 1180px);
   position: absolute;
   inset: 0;
-  background: var(--scene) right min(0px, 100vw - 1180px) top 0 / auto 100% no-repeat;
+  overflow: hidden;
   -webkit-mask-image: linear-gradient(90deg, transparent max(430px, 100% - 1010px), #000 max(620px, 100% - 770px));
   mask-image: linear-gradient(90deg, transparent max(430px, 100% - 1010px), #000 max(620px, 100% - 770px));
 }
+.sky::after { content: ""; position: absolute; inset: 0; background: var(--scene) right var(--shift) top 0 / auto 100% no-repeat; }
+/* Only Northern Lights has moving curtains, in line with its picture. */
+.aurora { position: absolute; top: 0; right: var(--shift); display: none; width: auto; height: 100%; aspect-ratio: 1600 / 170; }
+[data-theme="dark"]:not([data-palette]) .aurora { display: block; }
 .band > .page { position: relative; }
 /* A very slow connection fetches the weather before the picture and the font. */
-[data-slow] .band::before { background-image: none; }
+[data-slow] .sky { display: none; }
 [data-slow] body { font-family: system-ui, sans-serif; }
 .band :focus-visible { outline-color: var(--band-ink); }
 .band .popover :focus-visible { outline-color: var(--accent); }
@@ -364,6 +368,9 @@ button:not(:disabled, [aria-disabled="true"]):active, a:active, .location-option
 .settings-panel { right: 0; width: 340px; gap: 18px; padding: 10px 18px 18px; border-radius: 17px; }
 .settings-panel h3 { margin-bottom: 8px; font-size: .84375rem; font-weight: 800; }
 .settings-panel .hint + .hint { margin-top: -10px; }
+/* Only where there are lights to stop. */
+.moving-lights { display: none; align-items: center; justify-content: space-between; margin: 6px 0 -10px; font-size: .90625rem; font-weight: 600; cursor: pointer; }
+@media (prefers-reduced-motion: no-preference) { [data-theme="dark"]:not([data-palette]) .moving-lights { display: flex; } }
 .panel-title { display: flex; align-items: center; justify-content: space-between; margin-right: -10px; }
 .panel-title h2, .sources-head h2 { font-size: 1.25rem; font-weight: 800; letter-spacing: -.03em; }
 /* Light themes on the left, dark ones on the right. */
@@ -533,11 +540,13 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
 .packed tbody th { font-size: .8125rem; line-height: 1.05; white-space: nowrap; }
 .packed .row-name small { font-size: .75rem; }
 .packed td .icon { width: 18px; height: 18px; }
-.packed .long-name .wide { display: none; }
-.packed .long-name .narrow { display: inline; }
+.packed .row-name .wide { display: none; }
+.packed .row-name .narrow { display: inline; }
 .packed .verdict { height: 58px; }
-.packed .comparison.shows-strips { min-height: 100%; }
-.packed .comparison:not(.shows-strips) { max-height: max(var(--card), min(900px, 100dvh - 32px)); }
+@media (min-width: 981px) {
+  .packed .comparison.shows-strips { min-height: 100%; }
+  .packed .comparison:not(.shows-strips) { max-height: max(var(--card), min(900px, 100dvh - 32px)); }
+}
 /* A name with a note under it uses its short form, so the row keeps its height. */
 .row-name:has(small:not([hidden])) .wide { display: none; }
 .row-name:has(small:not([hidden])) .narrow { display: inline; }
@@ -653,8 +662,8 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
   .wide { display: none; }
   .narrow { display: inline; }
   /* Only the right edge is free: --scene-focus is the part of the 1600px picture to show there. */
-  .band::before {
-    background-position: right calc(var(--scene-focus) - 1565px) top 0;
+  .sky {
+    --shift: calc(var(--scene-focus) - 1565px);
     -webkit-mask-image: linear-gradient(90deg, transparent 68%, #000 94%);
     mask-image: linear-gradient(90deg, transparent 68%, #000 94%);
   }

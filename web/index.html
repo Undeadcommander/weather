@@ -40,6 +40,7 @@
   </svg>
   <a class="skip-link" href="#main">Skip to content</a>
   <header id="overview" class="band">
+    <div class="sky" aria-hidden="true"><canvas id="aurora" class="aurora" width="400" height="85"></canvas></div>
     <div class="page">
       <h1 id="page-title" class="sr-only">Weather</h1>
       <div class="bar">
@@ -89,6 +90,9 @@
           <div>
             <h3>Theme</h3>
             <div id="themes" class="themes" role="group" aria-label="Theme"></div>
+            <label class="moving-lights">Moving lights
+              <span class="switch"><input id="moving-lights" type="checkbox" role="switch" checked><span class="track"></span></span>
+            </label>
           </div>
           <p class="hint">At the top of the page, temperature is the average of your sources. Rain, wind and humidity are the middle values.</p>
           <p class="hint">Your settings and last forecast stay in this browser. No account, no tracking.</p>

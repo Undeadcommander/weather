@@ -14,7 +14,6 @@ export function createReadings(onHighlight) {
   function createRow({ id, slot, ...names }) {
     const row = document.createElement("tr");
     row.dataset.source = id;
-    row.classList.toggle("long-name", names.name.length > 19);
     const head = document.createElement("th");
     head.scope = "row";
     const name = text("span", "", "row-name");
@@ -67,7 +66,7 @@ export function createReadings(onHighlight) {
   }
 
   return {
-    // sources: { id, name, short, slot, status, note, message, byTime }
+    // sources: { id, name, short, slot, status, note, message, byTime }. Returns the number of rows.
     update({ sources, unit }) {
       const known = new Set(sources.map(({ id }) => id));
       for (const [id, { slot }] of rows) {
@@ -93,6 +92,7 @@ export function createReadings(onHighlight) {
       // A row taken away from under the pointer never says that the pointer left.
       if (pointed && !rows.get(pointed)?.row.isConnected) point(null);
       $("wind-unit").textContent = METRICS.wind[unit].trim();
+      return own.length + folded.length;
     },
     // empty: what to say when no source has a forecast at all.
     show({ sources, metric, unit }, time, title, empty) {

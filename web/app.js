@@ -15,8 +15,11 @@ import { createPopover } from "./popover.js";
 import { createReadings } from "./readings.js";
 import { createStrips } from "./strips.js";
 import { createSourcesPanel } from "./sources-panel.js";
+import { createAurora } from "./aurora.js";
 import { initializeTheme } from "./theme.js";
 
+// Before the theme, which tells it to draw.
+createAurora($("aurora"), $("moving-lights"));
 initializeTheme();
 
 const STORE_KEY = "skylens.preferences.v1";
@@ -549,7 +552,7 @@ function render() {
   if (!waiting) delete document.documentElement.dataset.slow;
   $("main").classList.toggle("waiting", waiting);
   $("now").classList.toggle("waiting", waiting);
-  const rowCount = view.sources.filter(({ status }) => status !== "outside").length;
+  const rowCount = readings.update(view);
   $("compare").classList.toggle("dense", rowCount > 6);
   $("compare").classList.toggle("packed", rowCount > 12);
   renderPlace();
@@ -558,7 +561,6 @@ function render() {
   renderDays(choices, available, current);
   renderOptions();
   renderComparison(waiting);
-  readings.update(view);
   showHour();
   highlight();
 
