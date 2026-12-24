@@ -109,7 +109,10 @@ async function openSources(page) {
   if (!await panel(page).isVisible()) await page.locator("[data-open-sources]:visible").first().click();
   return panel(page);
 }
-const closeSources = (page) => page.getByRole("button", { name: "Close sources" }).click();
+async function closeSources(page) {
+  await page.getByRole("button", { name: "Close sources" }).click();
+  await expect(page.locator("#sources")).toBeHidden();
+}
 async function toggleSource(page, name, on) {
   const dialog = await openSources(page);
   await dialog.getByRole("switch", { name: `Compare ${name}`, exact: true }).setChecked(on);
@@ -225,6 +228,40 @@ for (const [width, height] of [[2133, 1219], [1600, 740], [1536, 730], [1366, 64
     expect(await hidden()).toEqual([0, 0]);
   });
 }
+
+test("the sources panel animates in and out, however it is closed", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await mockDashboard(page);
+  await initialForecast(page);
+  const dialog = page.locator("#sources");
+  // What moves each time the panel opens or starts to close, and for how long.
+  await dialog.evaluate((element) => {
+    window.moves = [];
+    new MutationObserver(() => {
+      window.moves.push(...element.getAnimations().map(({ transitionProperty, effect }) => `${transitionProperty} ${effect.getTiming().duration}`));
+    }).observe(element, { attributeFilter: ["open", "class"] });
+  });
+  const moves = () => page.evaluate(() => window.moves.splice(0).sort());
+  const ways = {
+    button: () => closeSources(page),
+    escape: () => page.keyboard.press("Escape"),
+    outside: () => page.mouse.click(5, 5),
+  };
+  for (const [way, close] of Object.entries(ways)) {
+    await openSources(page);
+    await expect(dialog).toHaveCSS("opacity", "1");
+    expect(await moves(), way).toEqual(["opacity 200", "transform 200"]);
+    await close();
+    await expect(dialog).toBeHidden();
+    expect(await moves(), way).toEqual(["opacity 130", "transform 130"]);
+    await expect(dialog).not.toHaveClass(/closing/);
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openSources(page);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  expect((await moves()).every((move) => Number(move.split(" ")[1]) < 1)).toBe(true);
+});
 
 test("the sources panel searches, groups by region, and says what a group doesn't cover", async ({ page }) => {
   await mockDashboard(page);

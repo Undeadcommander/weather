@@ -84,11 +84,19 @@ export function createSourcesPanel({ onToggle, onFavorite, onFavoritesOnly, onIn
       $("sources-heading").focus({ preventScroll: true });
     });
   }
-  dialog.querySelector("[data-close]").addEventListener("click", () => dialog.close());
+  // Fades out, then closes: only some browsers can fade a dialog that is already closed.
+  async function close() {
+    dialog.classList.add("closing");
+    await Promise.allSettled(dialog.getAnimations().map(({ finished }) => finished));
+    if (dialog.classList.contains("closing")) dialog.close();
+  }
+  dialog.addEventListener("close", () => dialog.classList.remove("closing"));
+  dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
+  dialog.querySelector("[data-close]").addEventListener("click", close);
   // Only the backdrop itself: everything inside the panel is a child.
   let pressedOutside = false;
   dialog.addEventListener("pointerdown", (event) => { pressedOutside = event.target === dialog; });
-  dialog.addEventListener("click", (event) => { if (pressedOutside && event.target === dialog) dialog.close(); });
+  dialog.addEventListener("click", (event) => { if (pressedOutside && event.target === dialog) close(); });
 
   // statusOf(id) returns { status, note, loading }; covers(region) whether the group reaches the place;
   // include is what the button for all sources can do: "add", "undo", or "none" once they are all on.

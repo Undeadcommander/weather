@@ -572,9 +572,16 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
   color: var(--ink);
   box-shadow: 0 18px 44px rgb(20 12 40 / 24%);
 }
-.sources[open] { display: flex; flex-direction: column; animation: pop .16s ease-out; }
-.sources::backdrop { background: rgb(15 10 30 / 42%); animation: fade-in .16s ease-out; }
-@keyframes fade-in { from { opacity: 0; } }
+/* Settles to full size as it fades in, and shrinks a touch as it fades out, a bit quicker. */
+.sources[open] { display: flex; flex-direction: column; }
+.sources::backdrop { background: rgb(15 10 30 / 42%); }
+.sources, .sources::backdrop { transition: opacity .2s cubic-bezier(.2, .7, .2, 1), transform .2s cubic-bezier(.2, .7, .2, 1); }
+.sources.closing, .sources.closing::backdrop { opacity: 0; transition-duration: .13s; transition-timing-function: ease-in; }
+.sources.closing { transform: scale(.98); }
+@starting-style {
+  .sources[open], .sources[open]::backdrop { opacity: 0; }
+  .sources[open] { transform: scale(.97); }
+}
 .sources-head { display: grid; flex: none; grid-template-columns: 1fr 260px auto auto 44px; gap: 18px; align-items: center; padding: 14px 16px 14px 26px; border-bottom: 1px solid var(--line); }
 #sources-heading:focus { outline: 0; }
 .include-all { height: 44px; padding: 0 14px; border-radius: 12px; background: var(--tint); color: var(--accent-dark); font-size: .90625rem; font-weight: 700; white-space: nowrap; }
