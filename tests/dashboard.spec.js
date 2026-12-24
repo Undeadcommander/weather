@@ -207,6 +207,25 @@ for (const width of [1440, 1024, 900, 320]) {
   });
 }
 
+for (const [width, height] of [[2133, 1219], [1600, 740], [1536, 730], [1366, 641], [1280, 720]]) {
+  test(`the sources panel shows every source without scrolling at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await mockDashboard(page, { forecast: async (route, source) => {
+      if (SOURCES.find(({ id }) => id === source).region !== "europe") return false;
+      await route.fulfill({ status: 400, json: { error: true, reason: "No data is available for this location" }, headers: { "Access-Control-Allow-Origin": "*" } });
+      return true;
+    } });
+    await initialForecast(page);
+    const dialog = await openSources(page);
+    const list = page.locator("#source-list");
+    const hidden = () => list.evaluate((node) => [node.scrollHeight - node.clientHeight, node.scrollWidth - node.clientWidth]);
+    expect(await hidden()).toEqual([0, 0]);
+    for (const { name } of SOURCES) await dialog.getByRole("switch", { name: `Compare ${name}`, exact: true }).check();
+    await expectReporting(page, SOURCES.filter(({ region }) => region !== "europe").length);
+    expect(await hidden()).toEqual([0, 0]);
+  });
+}
+
 test("the sources panel searches, groups by region, and says what a group doesn't cover", async ({ page }) => {
   await mockDashboard(page);
   await initialForecast(page);
@@ -964,7 +983,9 @@ test("switches cities with keyboard and pointer, uses local time, and saves the 
   await search.press("Enter");
   await expect(page.locator("#place-button")).toHaveText(/London, England/);
   await expectReporting(page, 2);
-  await expect(card(page, "nws").locator(".source-status")).toHaveText("Doesn’t cover London");
+  // The heading says it once for the whole region.
+  await expect(page.locator('.source-group[data-region="north-america"] .source-group-head')).toContainText("Doesn’t cover London");
+  await expect(card(page, "nws").locator(".source-status")).toBeHidden();
   await expect(readingRow(page, "nws")).toContainText("Not covered here");
   await expect(page.locator("#hour")).toContainText("5 PM GMT");
   expect(requests.filter(({ latitude }) => latitude === LONDON.latitude).map(({ source }) => source).sort())

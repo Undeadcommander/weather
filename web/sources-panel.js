@@ -15,7 +15,11 @@ export function createSourcesPanel({ onToggle, onFavorite, onFavoritesOnly, onIn
     card.dataset.source = source.id;
     const about = document.createElement("div");
     const status = text("small", "", "source-status");
-    about.append(text("b", source.name, "source-name"), text("small", coverage(source)), status);
+    const description = text("small", coverage(source));
+    // On smaller desktops the short name keeps a row to three lines.
+    const name = text("b", "", "source-name");
+    name.append(text("span", source.name, "full-name"), text("span", source.short, "short-name"));
+    about.append(name, description, status);
     const favorite = text("button", "", "star");
     favorite.type = "button";
     favorite.setAttribute("aria-label", `Favorite ${source.name}`);
@@ -29,10 +33,11 @@ export function createSourcesPanel({ onToggle, onFavorite, onFavoritesOnly, onIn
     input.addEventListener("change", () => onToggle(source, input.checked));
     toggle.append(input, text("span", "", "track"));
     card.append(text("i", "", "dot"), about, favorite, toggle);
-    cards.set(source.id, { card, status, favorite, input, words: plain(`${source.name} ${source.short} ${coverage(source)}`) });
+    cards.set(source.id, { card, description, status, favorite, input, words: plain(`${source.name} ${source.short} ${coverage(source)}`) });
     return card;
   }
 
+  const regionOf = new Map(SOURCES.map(({ id, region }) => [id, REGIONS.find((group) => group.id === region)]));
   const groups = REGIONS.map((region) => {
     const group = text("section", "", "source-group");
     group.dataset.region = region.id;
@@ -88,10 +93,12 @@ export function createSourcesPanel({ onToggle, onFavorite, onFavoritesOnly, onIn
   // statusOf(id) returns { status, note, loading }; covers(region) whether the group reaches the place;
   // include is what the button for all sources can do: "add", "undo", or "none" once they are all on.
   return function update({ enabled, favorites, favoritesOnly, slots }, statusOf, covers, place, include) {
-    for (const [id, { card, status, favorite, input }] of cards) {
+    for (const [id, { card, description, status, favorite, input }] of cards) {
       const on = enabled.includes(id);
       const isFavorite = favorites.includes(id);
-      const { status: state, note, loading } = on ? statusOf(id) : { status: "off", note: "" };
+      const { status: state, note: ownNote, loading } = on ? statusOf(id) : { status: "off", note: "" };
+      // The heading already says it for a whole region.
+      const note = state === "outside" && !covers(regionOf.get(id)) ? "" : ownNote;
       input.checked = on;
       favorite.setAttribute("aria-pressed", String(isFavorite));
       favorite.title = isFavorite ? "Remove from favorites" : "Add to favorites";
@@ -101,6 +108,8 @@ export function createSourcesPanel({ onToggle, onFavorite, onFavoritesOnly, onIn
       else delete card.dataset.line;
       status.textContent = note;
       status.hidden = !note;
+      // In its place, so the row keeps its height.
+      description.hidden = Boolean(note);
     }
     for (const { region, note } of groups) note.textContent = covers(region) ? "" : `Doesn’t cover ${place}`;
     $("favorites-only").checked = favoritesOnly;

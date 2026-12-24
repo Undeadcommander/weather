@@ -559,7 +559,7 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
 
 /* Sources */
 .sources {
-  width: min(1320px, 100vw - 80px);
+  width: min(1640px, 100vw - 80px);
   max-width: none;
   height: min(782px, 100dvh - 80px);
   max-height: none;
@@ -582,11 +582,11 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
 .include-all[aria-disabled="true"] { background: none; color: var(--muted); cursor: default; }
 .favorites-only { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: .90625rem; font-weight: 600; cursor: pointer; }
 .source-list {
+  --gap: 28px;
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2.09fr) minmax(0, 1fr);
-  grid-template-rows: auto 1fr;
-  gap: 0 28px;
+  grid-template: auto 1fr / repeat(5, minmax(0, 1fr));
+  gap: 0 var(--gap);
   min-height: 0;
   padding: 2px 26px 18px;
   overflow: auto;
@@ -596,15 +596,17 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
 }
 .source-list:focus-visible { outline-offset: -3px; }
 [data-region="north-america"] { grid-area: 1 / 1; }
-[data-region="world"] { grid-area: 1 / 2 / 3; }
-[data-region="europe"] { grid-area: 1 / 3 / 3; }
+[data-region="world"] { grid-area: 1 / 2 / 3 / 4; }
+[data-region="europe"] { grid-area: 1 / 4 / 3 / 6; }
 [data-region="japan"] { grid-area: 2 / 1; }
-[data-region="world"] ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
+/* Two columns each, so every column ends at about the same height. */
+:is([data-region="world"], [data-region="europe"]) ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--gap); }
 .source-group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 12px 0 7px; }
 .source-group-head h3 { font-size: .90625rem; font-weight: 800; white-space: nowrap; }
 .source-group-head .hint { text-align: right; }
 .source { display: grid; grid-template-columns: 16px minmax(0, 1fr) 34px 44px; align-items: center; gap: 5px; min-height: 52px; padding: 4px 0; border-top: 1px solid var(--line); }
 .source b { display: block; font-size: .875rem; font-weight: 700; line-height: 1.25; }
+.short-name { display: none; }
 .source small { display: block; margin-top: 1px; color: var(--muted); font-size: .78125rem; line-height: 1.3; }
 .source .source-status { color: var(--accent-dark); font-weight: 700; }
 .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--source, transparent); }
@@ -629,7 +631,19 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
   .dense :is(th, td) { height: 39px; }
   .packed tbody :is(th, td) { height: 29px; }
 }
-@media (max-width: 1100px) {
+/* The sources panel shows everything at once on a desktop. */
+@media (min-width: 1600px) { .sources { height: min(650px, 100dvh - 48px); } }
+@media (min-width: 1241px) and (max-width: 1599px) {
+  .sources { width: calc(100vw - 48px); height: min(625px, 100dvh - 32px); }
+  .sources-head { padding-left: 20px; }
+  .source-list { --gap: 20px; padding-inline: 20px; }
+  .source { grid-template-columns: 14px minmax(0, 1fr) 28px 44px; gap: 4px; }
+  .star { width: 28px; }
+  .full-name { display: none; }
+  .short-name { display: inline; }
+  .source small { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+}
+@media (max-width: 1240px) {
   .source-list { display: block; }
   .source-group ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
   .sources-head { grid-template-columns: 1fr 44px; gap: 8px 12px; }
@@ -744,7 +758,7 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
   .sources-head { padding: 8px 6px 8px 16px; }
   .sources-head .field, .include-all, .favorites-only { margin-right: 10px; }
   .source-list { padding: 0 16px 20px; }
-  .source-group ul, [data-region="world"] ul { display: block; }
+  .source-group ul, :is([data-region="world"], [data-region="europe"]) ul { display: block; }
 }
 @media (max-width: 350px) {
   .page { padding-inline: 10px; }
