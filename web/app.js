@@ -193,8 +193,8 @@ function areaSources() {
     regionCovers(REGIONS.find(({ id }) => id === source.region), preferences.location)).map(({ id }) => id);
 }
 
-// The sources "Include all" switched on. earlier is the choice before that button or the one for the
-// defaults, which can be brought back until something else is chosen; by says which button it was.
+// The sources "Include all" switched on. earlier is the choice before that button, "Uncheck all" or
+// "Reset", which can be brought back until something else is chosen; by says which button it was.
 let included = new Set();
 let earlier = null;
 const DEFAULT_SOURCES = normalizePreferences().enabled;
@@ -240,6 +240,16 @@ const updateSourcesPanel = createSourcesPanel({
     }
     loadForecasts();
   },
+  onUncheckAll() {
+    if (earlier?.by === "uncheck") restoreSources();
+    else {
+      rememberSources("uncheck");
+      included.clear();
+      enable([]);
+      announce("All sources are off.");
+    }
+    loadForecasts();
+  },
   onReset() {
     if (earlier?.by === "reset") restoreSources();
     else {
@@ -273,6 +283,7 @@ function renderSourceCards() {
   const isDefault = !favoritesOnly && enabled.length === DEFAULT_SOURCES.length && DEFAULT_SOURCES.every((id) => enabled.includes(id));
   updateSourcesPanel(preferences, sourceStatus, (region) => regionCovers(region, preferences.location), placeName(), {
     include: earlier?.by === "include" ? "undo" : !favoritesOnly && areaSources().every((id) => enabled.includes(id)) ? "none" : "add",
+    uncheck: earlier?.by === "uncheck" ? "undo" : enabled.length ? "uncheck" : "none",
     reset: earlier?.by === "reset" ? "undo" : isDefault ? "none" : "reset",
   });
 }

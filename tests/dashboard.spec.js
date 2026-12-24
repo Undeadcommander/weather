@@ -1008,6 +1008,41 @@ test("the default sources come back with one button, also after a reload, and th
   await expect(reset).toHaveAttribute("aria-disabled", "false");
 });
 
+test("every source can be unchecked at once, and brought back", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  const dialog = await openSources(page);
+  const button = page.locator("#uncheck-all");
+  const checked = dialog.locator(".source [role=switch]:checked");
+  await expect(button).toHaveText("Uncheck all");
+  await button.click();
+  await expect(checked).toHaveCount(0);
+  await expect(page.locator("#empty-title")).toHaveText("Nothing to compare yet");
+  await expect(button).toHaveText("Undo uncheck all");
+  // The buttons stay on one line on a desktop, so every source still fits without scrolling.
+  for (const width of [1241, 1440, 1600]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => {
+      const [head, list] = [document.querySelector(".sources-head"), document.querySelector("#source-list")];
+      return [head.scrollWidth - head.clientWidth, list.scrollHeight - list.clientHeight];
+    }), `${width}px`).toEqual([0, 0]);
+  }
+  await button.click();
+  await expect(checked).toHaveCount(3);
+  await initialForecast(page);
+
+  // It stays that way on the next visit, where the defaults are still one button away.
+  await button.click();
+  await page.reload();
+  await openSources(page);
+  await expect(checked).toHaveCount(0);
+  await expect(button).toHaveText("Uncheck all");
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  await page.locator("#reset-sources").click();
+  await expect(checked).toHaveCount(3);
+  await initialForecast(page);
+});
+
 test("only one header panel is open at a time, from the keyboard too", async ({ page }) => {
   await mockDashboard(page);
   await initialForecast(page);
