@@ -1,9 +1,10 @@
-import { $, lineKey, sourceNames, text, icon } from "./dom.js";
+import { $, arrange, lineKey, sourceNames, text, icon } from "./dom.js";
+import { HOUR } from "../shared/weather.js";
 import { hourLabel, localHour, namesHour, precipitation, precipitationRuns } from "./model.js";
 import { DRAW_MS } from "./chart.js";
 import { scrub } from "./scrub.js";
 
-// The chance of rain as a column for each hour, or null if there is none to show.
+// The chance of precipitation as a column for each hour, or null if there is none to show.
 function drawChances(chances) {
   if (chances.every((chance) => !chance)) return null;
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -25,9 +26,22 @@ export function createStrips(onHover, onSelect) {
   const hours = $("strip-hours");
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   let model;
-  let cursors = [];
+  let entries = new Map();
+  let axis;
 
-  function drawRun({ icon: weather, name, detail, label, start, end, alone }, { times, timezone }) {
+  function fitLabels() {
+    let right = -Infinity;
+    const labels = [...hours.children].map((label) => ({ label, box: label.getBoundingClientRect() }));
+    for (const { label, box } of labels) {
+      const fits = box.left >= right + 4;
+      label.style.visibility = fits ? "" : "hidden";
+      if (fits) right = box.right;
+    }
+  }
+  new ResizeObserver(fitLabels).observe(hours);
+  document.fonts?.addEventListener("loadingdone", fitLabels);
+
+  function drawRun({ icon: weather, name, detail, label, start, end, alone, periodStart }, { times, timezone }) {
     const share = (end - start) / times.length * 100;
     const run = text("div", "", "run");
     run.dataset.weather = weather ?? "none";
@@ -38,16 +52,64 @@ export function createStrips(onHover, onSelect) {
     if (share < 5) run.classList.add("one");
     run.style.setProperty("left", `${start / times.length * 100}%`);
     run.style.setProperty("width", `${share}%`);
-    const until = times[end] ?? times.at(-1) + (times[1] - times[0]);
-    const when = alone ? `at ${hourLabel(times[start], timezone)}` : `${hourLabel(times[start], timezone)} to ${hourLabel(until, timezone)}`;
-    run.title = `${label}, ${when}`;
+    const summary = periodStart != null;
+    const from = hourLabel(periodStart ?? times[start], timezone);
+    const until = summary ? periodStart + 6 * HOUR : times[end - 1] + HOUR;
+    const when = alone ? `at ${from}` : `${from} to ${hourLabel(until, timezone)}`;
+    run.title = `${summary ? "6-hour outlook: " : ""}${label}, ${when}`;
     // One line high: what doesn't fit wraps out of sight whole, never cut in half.
     const line = text("div", "", "run-line");
     if (weather) line.append(icon(weather));
+    if (summary) line.append(text("span", "6h"));
     line.append(text("span", name, "run-name"));
     if (detail) line.append(text("span", detail));
     run.append(line);
     return run;
+  }
+
+  function laneFor(source, next, grid) {
+    const { byTime, slot, id } = source;
+    const { times, unit, isToday } = next;
+    const previous = entries.get(id);
+    const sameGrid = previous?.grid === grid && previous.slot === slot;
+    if (sameGrid && previous.byTime === byTime) return previous;
+
+    const chances = times.map((time) => precipitation(byTime.get(time), unit)?.chance ?? null);
+    const periods = precipitationRuns(times, byTime, unit);
+    // Other days or non-precipitation readings can change without affecting this strip.
+    const signature = JSON.stringify([chances, periods]);
+    if (sameGrid && previous.signature === signature) return { ...previous, byTime };
+
+    const lane = text("div", "", "lane");
+    lane.dataset.source = id;
+    const graph = drawChances(chances);
+    lane.classList.toggle("graphed", Boolean(graph));
+    const name = text("div", "", "lane-name");
+    name.append(lineKey(slot), ...sourceNames(source));
+    const strip = text("div", "", "strip");
+    const runs = periods.map((run) => drawRun(run, next));
+    strip.setAttribute("role", "img");
+    const first = periods[0].start;
+    strip.setAttribute("aria-label", runs.map(({ title }) => title).join("; "));
+    const cursor = text("i", "", "strip-cursor");
+    cursor.style.setProperty("width", `${100 / times.length}%`);
+    const track = text("div", "", "runs");
+    // On other days a gap only means that the source reports every few hours.
+    if (isToday && first > 0) {
+      const before = text("div", "", "run unreported");
+      before.dataset.weather = "none";
+      before.style.setProperty("width", `${first / times.length * 100}%`);
+      const line = text("div", "", "run-line");
+      // The empty first item lets the words wrap out of sight when they don't fit.
+      line.append(text("i", ""), text("span", "No earlier data"));
+      before.append(line);
+      track.append(before);
+    }
+    track.append(...runs);
+    if (graph) track.append(graph);
+    strip.append(track, cursor);
+    lane.append(name, strip);
+    return { lane, cursor, graphed: Boolean(graph), byTime, slot, grid, signature };
   }
 
   scrub(lanes, (clientX) => {
@@ -67,46 +129,25 @@ export function createStrips(onHover, onSelect) {
       const { times, timezone, unit, isToday, availableSources } = next;
       // Like the chart, only sources that reach this day.
       const sources = next.sources.filter(({ id }) => availableSources.has(id));
-      cursors = [];
-      const graphs = sources.map(({ byTime }) => drawChances(times.map((time) => precipitation(byTime.get(time), unit)?.chance ?? null)));
-      const graphed = graphs.filter(Boolean).length;
+      const nextAxis = `${timezone}|${times[0]}|${times.length}`;
+      const grid = `${nextAxis}|${unit}|${isToday}`;
+      const rows = sources.map((source) => laneFor(source, next, grid));
+      const previous = [...entries.values()];
+      if (rows.length === previous.length && rows.every((entry, i) => entry === previous[i])) return;
+      entries = new Map(rows.map((entry, index) => [sources[index].id, entry]));
+      const graphed = rows.filter((row) => row.graphed).length;
       const few = graphed > 0 && graphed <= 4;
       lanes.classList.toggle("few", few);
-      lanes.style.setProperty("grid-template-rows", graphs.map((graph) =>
-        graph ? "minmax(var(--graph), 1fr)" : `minmax(var(--plain), ${few ? .4 : 1}fr)`).join(" "));
-      // Without a graph to show, height adds nothing.
+      lanes.style.setProperty("grid-template-rows", rows.map((row) =>
+        row.graphed ? "minmax(var(--graph), 1fr)" : `minmax(var(--plain), ${few ? .4 : 1}fr)`).join(" "));
       lanes.style.setProperty("max-height", graphed ? "none" : `${sources.length * 180}px`);
-      lanes.replaceChildren(...sources.map((source, index) => {
-        const lane = text("div", "", "lane");
-        lane.dataset.source = source.id;
-        lane.classList.toggle("graphed", graphs[index] !== null);
-        const name = text("div", "", "lane-name");
-        name.append(lineKey(source.slot), ...sourceNames(source));
-        const strip = text("div", "", "strip");
-        const runs = precipitationRuns(times, source.byTime, unit).map((run) => drawRun(run, next));
-        strip.setAttribute("role", "img");
-        const first = Number(runs[0].dataset.start);
-        strip.setAttribute("aria-label", runs.map(({ title }) => title).join("; "));
-        const cursor = text("i", "", "strip-cursor");
-        cursor.style.setProperty("width", `${100 / times.length}%`);
-        cursors.push(cursor);
-        const track = text("div", "", "runs");
-        // On other days a gap only means that the source reports every few hours.
-        if (isToday && first > 0) {
-          const before = text("div", "", "run unreported");
-          before.dataset.weather = "none";
-          before.style.setProperty("width", `${first / times.length * 100}%`);
-          const line = text("div", "", "run-line");
-          // The empty first item lets the words wrap out of sight when they don't fit.
-          line.append(text("i", ""), text("span", "No earlier data"));
-          before.append(line);
-          track.append(before);
-        }
-        track.append(...runs, ...graphs[index] ? [graphs[index]] : []);
-        strip.append(track, cursor);
-        lane.append(name, strip);
-        return lane;
-      }));
+      for (const [index, { lane }] of rows.entries()) {
+        const old = lanes.children[index];
+        if (old?.dataset.source === lane.dataset.source && old !== lane) old.replaceWith(lane);
+      }
+      arrange(lanes, rows.map(({ lane }) => lane));
+      if (axis === nextAxis) return;
+      axis = nextAxis;
       hours.replaceChildren(...times.flatMap((time, index) => {
         const hour = localHour(time, timezone);
         // Where clocks go back at midnight, 12 AM comes twice.
@@ -116,6 +157,7 @@ export function createStrips(onHover, onSelect) {
         label.style.setProperty("left", `${index / times.length * 100}%`);
         return label;
       }));
+      fitLabels();
     },
     // Like the chart: what is new draws in from the left, while names, hours and the chosen hour stay still.
     draw() {
@@ -128,8 +170,8 @@ export function createStrips(onHover, onSelect) {
       }
     },
     show(index) {
-      for (const cursor of cursors) {
-        cursor.hidden = index < 0;
+      for (const { cursor } of entries.values()) {
+        cursor.toggleAttribute("hidden", index < 0);
         cursor.style.setProperty("left", `${index / model.times.length * 100}%`);
       }
     },

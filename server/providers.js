@@ -83,8 +83,9 @@ export function normalizeMetNorway(data) {
   return timeseries.map((item) => {
     const values = item?.data?.instant?.details;
     // Longer-range steps are six hours apart and only summarize the next six hours.
-    const symbol = item?.data?.next_1_hours?.summary?.symbol_code ?? item?.data?.next_6_hours?.summary?.symbol_code;
-    return reading(Date.parse(item?.time), {
+    const hourly = item?.data?.next_1_hours?.summary?.symbol_code;
+    const symbol = hourly ?? item?.data?.next_6_hours?.summary?.symbol_code;
+    const row = reading(Date.parse(item?.time), {
       temp: values?.air_temperature,
       rain: null,
       wind: typeof values?.wind_speed === "number" ? values.wind_speed * 3.6 : null,
@@ -93,6 +94,8 @@ export function normalizeMetNorway(data) {
       snowMentioned: /snow|sleet/.test(symbol ?? ""),
       night: typeof symbol === "string" && symbol.endsWith("_night"),
     });
+    if (!hourly && row.condition) row.conditionHours = 6;
+    return row;
   });
 }
 
@@ -162,7 +165,8 @@ export async function getForecast(source, { latitude, longitude }, { fetcher, no
   const rows = validRows(rawRows, now);
   if (rows.length === 0) throw new ProviderError("Forecast contains no usable hours");
   const ttl = source === "met-norway" ? 10 * 60_000 : 5 * 60_000;
-  return { status: "ok", rows, expiresAt: Math.min(now + HOUR, Math.max(now + ttl, result.expiresAt || 0)) };
+  const expiresAt = Math.max(now + ttl, result.expiresAt || 0);
+  return { status: "ok", rows, expiresAt: source === "met-norway" ? expiresAt : Math.min(now + HOUR, expiresAt) };
 }
 
 function cleanLabel(value) {

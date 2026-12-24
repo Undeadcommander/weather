@@ -37,7 +37,7 @@ async function openPages(page, { failMet = false, badNws = false, beforeWeather,
     await beforeWeather?.();
     expect(request.headers().authorization).toBeUndefined();
     expect(request.headers().cookie).toBeUndefined();
-    const headers = { "Access-Control-Allow-Origin": "*", Expires: new Date(START + HOUR).toUTCString() };
+    const headers = { "Access-Control-Allow-Origin": "*", Expires: new Date(START + 2 * HOUR).toUTCString() };
     const reply = (json) => route.fulfill({ json, headers });
     if (url.origin === "https://api.open-meteo.com") {
       expect(request.headers().referer).toBeUndefined();
@@ -206,10 +206,12 @@ test("Pages rejects an unexpected NWS endpoint before making a request", async (
 test("Pages honors provider expiry when refreshing", async ({ page }) => {
   const { requests, errors } = await openPages(page);
   await expectReporting(page, 3);
+  await page.clock.setFixedTime(START + 90 * 60_000);
   await page.getByRole("button", { name: "Refresh forecasts" }).click();
   await expect(page.locator("#refresh")).toHaveAttribute("aria-busy", "false");
   expect(requests.filter((url) => url.hostname === "api.met.no")).toHaveLength(1);
-  expect(requests.filter((url) => url.hostname === "api.weather.gov")).toHaveLength(2);
+  // NWS reuses its point lookup but revalidates the hourly data after one hour.
+  expect(requests.filter((url) => url.hostname === "api.weather.gov")).toHaveLength(3);
   expect(requests.filter((url) => url.hostname === "api.open-meteo.com")).toHaveLength(2);
   expect(errors).toEqual([]);
 });

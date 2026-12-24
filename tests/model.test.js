@@ -127,6 +127,22 @@ test("precipitation runs join equal hours, name what falls and mark lone reading
   assert.deepEqual(precipitationRuns(dayTimes, daySource(() => ({ condition: null, temp: 4 })), "F"), []);
 });
 
+test("six-hour outlooks cross midnight without contributing an hourly vote", () => {
+  const start = dayTimes[0] - 2 * HOUR;
+  const row = { t: start, condition: "rain", conditionHours: 6, temp: 6 };
+  const source = new Map([[start, row], [start + 6 * HOUR, { ...row, t: start + 6 * HOUR }]]);
+  const runs = precipitationRuns(dayTimes, source, "C");
+  assert.deepEqual(runs.map(({ start, end }) => [start, end]), [[0, 4], [4, 10]]);
+  assert.equal(runs[0].periodStart, start);
+  const entries = [{ short: "MET", row }, { short: "NWS", row: { condition: "clear" } }];
+  assert.equal(hourVerdict(entries, "precip", "C").title, "Dry");
+  assert.equal(currentSummary([row]).condition, null);
+  assert.equal(currentSummary([row]).temp, 6);
+  const outlook = { ...row, condition: "clear", night: true };
+  assert.equal(currentSummary([outlook, { condition: "clear", night: false }]).condition.icon, "sun");
+  assert.deepEqual(precipitationRuns(dayTimes, new Map([[start, { ...row, condition: null }]]), "C"), []);
+});
+
 test("snow runs add up amounts, and never invent one for a source that only mentions snow", () => {
   const runs = (source, unit = "F") => precipitationRuns(dayTimes, source, unit).map(({ name, detail }) => [name, detail]);
   const amounts = daySource((hour) => ({ snowfall: hour > 1 && hour < 4 ? 2.54 : 0 }), (hour) => hour < 6);

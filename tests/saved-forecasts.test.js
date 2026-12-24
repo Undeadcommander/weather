@@ -50,6 +50,17 @@ test("corrupt saved forecasts are ignored", () => {
   }
 });
 
+test("stored measurements are bounded before plotting, including mixed valid and damaged rows", () => {
+  const data = rows(1, 3);
+  Object.assign(data[0], { temp: 1e20, wind: -1, humidity: 101, rain: 45, condition: "unknown", conditionHours: 6 });
+  Object.assign(data[1], { condition: "rain", conditionHours: 6 });
+  const result = roundTrip(new Map([["met-norway", ok(NOW, { rows: data })]])).get("met-norway");
+  const [first, second] = result.rows;
+  assert.deepEqual([first.temp, first.wind, first.humidity, first.rain, first.condition], [null, null, null, 45, null]);
+  assert.equal(first.conditionHours, undefined);
+  assert.equal(second.conditionHours, 6);
+});
+
 test("the note gives the oldest shown age only when a forecast is old", () => {
   const old = (minutes) => ok(NOW - minutes * MINUTE, { stale: true });
   assert.equal(savedNote([], true, NOW), null);

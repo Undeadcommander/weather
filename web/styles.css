@@ -197,6 +197,7 @@ button:disabled, button[aria-disabled="true"] { cursor: default; }
 input[type="search"] { appearance: none; }
 input[type="search"]::-webkit-search-cancel-button { display: none; }
 a { color: inherit; -webkit-tap-highlight-color: transparent; }
+abbr[title] { text-decoration: none; }
 /* The browser tap highlight is off, so every control dims at once while it is pressed. */
 button:not(:disabled, [aria-disabled="true"]):active, a:active, .location-option:active, .switch:active .track { opacity: .6; }
 [hidden] { display: none !important; }
@@ -407,7 +408,7 @@ button:not(:disabled, [aria-disabled="true"]):active, a:active, .location-option
 .day-arrow { display: none; margin: 0 2px; color: var(--accent-dark); }
 .scrolls .day-arrow { display: grid; }
 .scrolls .days { padding-inline: 0; }
-.scrolls .day { flex: 0 0 calc((100% - 54px) / 10); }
+.scrolls .day { flex: 0 0 max(108px, (100% - 54px) / 10); }
 /* Days fade out at an edge that has more behind it. */
 .days { --start: #000; --end: #000; --fade: 30px; mask: linear-gradient(90deg, var(--start), #000 var(--fade), #000 calc(100% - var(--fade)), var(--end)); }
 .fade-start .days { --start: transparent; }
@@ -518,7 +519,7 @@ thead i { font-style: normal; font-weight: 500; }
 th:first-child { width: 33%; text-align: left; }
 th:nth-child(2) { width: 9%; }
 th:nth-child(3) { width: 12%; }
-th:nth-child(4) { width: 13%; }
+th:nth-child(4) { width: 14%; }
 th:nth-child(5) { width: 15%; }
 tbody th { font-size: .875rem; font-weight: 700; line-height: 1.2; }
 tbody tr { transition: background-color .16s; }
@@ -527,6 +528,7 @@ tbody tr { transition: background-color .16s; }
 .row-name small { display: block; color: var(--muted); font-size: .78125rem; font-weight: 500; }
 td.message { color: var(--muted); font-size: .8125rem; line-height: 1.3; text-wrap: balance; }
 td .icon { margin: auto; color: var(--weather); }
+.sky-period { display: block; font-size: .6875rem; line-height: 1; color: var(--muted); }
 td .chosen { color: var(--accent-dark); font-weight: 800; }
 td .none { color: var(--muted); font-weight: 400; }
 tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; width: 26px; height: 12px; border-radius: 5px; background: var(--soft); color: transparent; vertical-align: middle; animation: pulse 1.4s ease-in-out infinite alternate; }
@@ -625,12 +627,15 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
 .star[aria-pressed="true"] .icon { fill: currentColor; }
 .no-source { grid-column: 1 / -1; padding: 24px 0; }
 
+@media (max-width: 560px), (min-width: 981px) and (max-width: 1340px) {
+  th:nth-child(4) { width: 15.5%; }
+}
 @media (min-width: 981px) and (max-width: 1340px) {
   .readings .wide { display: none; }
   .readings .narrow { display: inline; white-space: nowrap; }
   thead i { display: block; }
   thead th, .dense thead th { height: 36px; }
-  th:first-child { width: 39%; }
+  th:first-child { width: 37%; }
   tbody th { font-size: .8125rem; }
   .row-name { gap: 6px; }
   .readings .line-key { width: 14px; }
@@ -768,6 +773,9 @@ tr[data-status="loading"] td .none, .waiting td .none { display: inline-block; w
   .source-group ul, :is([data-region="world"], [data-region="europe"]) ul { display: block; }
 }
 @media (max-width: 350px) {
+  .now dl { padding-inline: 6px; gap: 4px; }
+  .now dl div { gap: 3px; }
+  .now dt { font-size: .75rem; }
   .page { padding-inline: 10px; }
   .day-strip { margin-inline: -10px; }
   .card { padding-inline: 8px; }

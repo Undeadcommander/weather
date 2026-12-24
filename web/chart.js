@@ -24,6 +24,8 @@ export function createChart(plot, onHover, onSelect) {
   let shown = null;
   let note = "";
   let geometry;
+  let width = 0;
+  let height = 0;
 
   // Resolved CSS colors, cleared when the theme changes so hovering doesn't re-read styles each redraw.
   const colorCache = new Map();
@@ -101,8 +103,6 @@ export function createChart(plot, onHover, onSelect) {
   function redraw() {
     if (!model || plot.hidden) return;
     const { times, series, metric, axisUnit, elapsed } = model;
-    const width = plot.clientWidth;
-    const height = plot.clientHeight;
     const { scale, band, labels } = derive();
     if (!width || !height || !scale || !context) return;
 
@@ -250,7 +250,12 @@ export function createChart(plot, onHover, onSelect) {
     colorCache.clear();
     redraw();
   });
-  new ResizeObserver(redraw).observe(plot);
+  new ResizeObserver(([{ contentRect }]) => {
+    // Match the integer CSS pixel grid used for the canvas and clipping edges.
+    width = Math.round(contentRect.width);
+    height = Math.round(contentRect.height);
+    redraw();
+  }).observe(plot);
   // The font can arrive after the first drawing.
   document.fonts?.addEventListener("loadingdone", redraw);
   return {

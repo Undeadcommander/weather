@@ -22,6 +22,8 @@ export function createDayStrip(onPick) {
   const on = $("days-on");
   const cards = new Map();
   let centered = null;
+  let previousDays;
+  let previousSelection;
 
   function createCard(key) {
     const button = document.createElement("button");
@@ -67,14 +69,23 @@ export function createDayStrip(onPick) {
   back.addEventListener("click", () => slide(-1));
   on.addEventListener("click", () => slide(1));
   list.addEventListener("scroll", edges, { passive: true });
-  new ResizeObserver(edges).observe(list);
+  function layout() {
+    // Check the full width without the arrows. Measuring the narrower list alone
+    // would leave arrows behind after the window grows.
+    const left = list.scrollLeft;
+    strip.classList.remove("scrolls");
+    strip.classList.toggle("scrolls", list.scrollWidth > list.clientWidth + 1);
+    if (left && list.scrollLeft !== left) list.scrollLeft = left;
+    edges();
+  }
+  new ResizeObserver(layout).observe(strip);
+  document.fonts?.addEventListener("loadingdone", layout);
   list.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-day]");
     if (button) onPick(button.dataset.day);
   });
 
-  // days: { key, name, date, overview }. Without overviews the strip holds its shape with blanks.
-  return function update(days, selected, timezone) {
+  function fill(days, selected, timezone) {
     const gaps = days.map(({ overview }) => overview?.gap ?? 0).sort((a, b) => b - a);
     // Only the few days that stand out are bold.
     const usual = days.length > 3 ? gaps[3] : Infinity;
@@ -107,8 +118,19 @@ export function createDayStrip(onPick) {
       card.gap.classList.toggle("far", (overview?.gap ?? 0) > usual);
       return card.button;
     }));
-    strip.classList.toggle("scrolls", days.length > 11);
-    edges();
+    layout();
+  }
+
+  // days: { key, name, date, overview }. Without overviews the strip holds its shape with blanks.
+  return function update(days, selected, timezone) {
+    if (days !== previousDays) {
+      fill(days, selected, timezone);
+      previousDays = days;
+    } else if (selected !== previousSelection) {
+      cards.get(previousSelection)?.button.setAttribute("aria-pressed", "false");
+      cards.get(selected)?.button.setAttribute("aria-pressed", "true");
+    } else return;
+    previousSelection = selected;
     const ready = days.some(({ overview }) => overview);
     if (ready && centered !== selected) {
       center(centered !== null);

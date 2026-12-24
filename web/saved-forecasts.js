@@ -1,7 +1,7 @@
 // The last forecasts for the current place, kept in the browser so the next visit shows them at once
 // while fresh ones load. Also the rule for how old a forecast may get before it is no longer shown.
-import { validRows } from "../shared/forecast.js";
-import { HOUR, SOURCES } from "../shared/weather.js";
+import { reading, validRows } from "../shared/forecast.js";
+import { CONDITIONS, HOUR, SOURCES } from "../shared/weather.js";
 import { samePlace } from "./model.js";
 
 export const MAX_FORECAST_AGE = 6 * HOUR;
@@ -35,7 +35,12 @@ export function unpackForecasts(saved, location, now) {
   for (const source of saved.sources) {
     if (!SOURCES.some(({ id }) => id === source?.id) || !usable(source.retrievedAt, now) || !Array.isArray(source.rows)) continue;
     // Checked like a provider response: an absurd time in damaged data would break or freeze the page.
-    const rows = validRows(source.rows.filter(Boolean), now);
+    const rows = validRows(source.rows.filter(Boolean).map((saved) => {
+      const row = reading(saved.t, saved);
+      if (typeof row.condition !== "string" || !Object.hasOwn(CONDITIONS, row.condition)) row.condition = null;
+      if (saved.conditionHours === 6 && row.condition) row.conditionHours = 6;
+      return row;
+    }), now);
     if (!rows.some(({ t }) => t >= now)) continue;
     // stale: shown with its age until a fresh forecast replaces it. checkedAt 0: always fetch that forecast.
     results.set(source.id, {

@@ -3,7 +3,7 @@ import test from "node:test";
 import { HOUR } from "../shared/weather.js";
 import { fetchBrightSky, normalizeBrightSky } from "../shared/bright-sky.js";
 import { fetchBrowserForecast, findBrowserLocations } from "../shared/browser-providers.js";
-import { fetchOpenMeteo, normalizeOpenMeteo } from "../shared/open-meteo.js";
+import { allowOpenMeteoProbe, fetchOpenMeteo, normalizeOpenMeteo } from "../shared/open-meteo.js";
 import { anySignal, createConcurrencyLimiter, createRequestCache } from "../shared/request-cache.js";
 import { createApp } from "../server/app.js";
 import { findLocations, getForecast, normalizeMetNorway, normalizeNws } from "../server/providers.js";
@@ -136,6 +136,7 @@ test("MET Norway converts m/s and preserves unavailable hourly fields", () => {
   assert.deepEqual(rows[0], { t: START, temp: 10, rain: null, snowfall: null, snowMentioned: false, wind: 10.8, humidity: 92, condition: "clear", night: true });
   assert.equal(rows[1].t - rows[0].t, 6 * HOUR);
   assert.equal(rows[1].condition, "rain");
+  assert.equal(rows[1].conditionHours, 6);
   assert.equal(rows[1].humidity, null);
 });
 
@@ -315,17 +316,20 @@ test("forecast cache coalesces concurrent requests and honors expiration and sta
   assert.equal(calls, 3);
 });
 
-test("MET Norway cache honors a later upstream expiration", async () => {
+test("MET Norway cache honors upstream expiration beyond an hour", async () => {
   let calls = 0;
   let now = NOW;
   const app = createApp({ clock: () => now, fetcher: async () => {
     calls++;
-    return Response.json(metNorway(), { headers: { Expires: new Date(NOW + 30 * 60_000).toUTCString() } });
+    return Response.json(metNorway(), { headers: { Expires: new Date(NOW + 2 * HOUR).toUTCString() } });
   } });
   await request(app, weather("met-norway"));
-  now += 15 * 60_000;
+  now += 90 * 60_000;
   assert.deepEqual((await (await request(app, weather("met-norway"))).json()).stale, false);
   assert.equal(calls, 1);
+  now += 30 * 60_000;
+  await request(app, weather("met-norway"));
+  assert.equal(calls, 2);
 });
 
 test("capacity limits new upstream lookups while existing lookups finish", async () => {
@@ -801,37 +805,98 @@ test("fetchOpenMeteo reports when a limit ends and doesn't ask again before then
   assert.equal(calls, 1);
   assert.equal(daily.daily, true);
   assert.ok(Math.abs(daily.retryAt - Date.now() - 27_495_000) < 2_000);
+  assert.equal(await ask("other-model", {}), daily);
+  assert.equal(calls, 1);
+  allowOpenMeteoProbe();
   assert.equal((await ask("limit-hourly", { "Retry-After": "900", "X-RateLimit-Window": "3600" })).daily, false);
   // An unreadable or absurd time is an ordinary failure.
+  allowOpenMeteoProbe();
   assert.equal((await ask("limit-odd", { "Retry-After": "soon" })).retryAt, undefined);
+  allowOpenMeteoProbe();
   assert.equal((await ask("limit-far", { "Retry-After": "9999999" })).retryAt, undefined);
+  assert.equal(calls, 4);
+  allowOpenMeteoProbe();
+  globalThis.fetch = async () => Response.json(openMeteo(Math.floor(Date.now() / HOUR) * HOUR));
+  await fetchOpenMeteo({ latitude: 21, longitude: 34 });
 });
 
-test("fetchOpenMeteo aborts promptly during 429 backoff without holding the slot", async (context) => {
+test("late answers from a rate-limited burst don't push the next try back", async (context) => {
   const original = globalThis.fetch;
   context.after(() => { globalThis.fetch = original; });
+  context.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  // Clear any limit left by an earlier test, so both requests below leave together.
+  allowOpenMeteoProbe();
+  globalThis.fetch = async () => { throw new TypeError("offline"); };
+  await fetchOpenMeteo({ latitude: 41, longitude: 54 }, undefined, { id: "clear", model: "clear" }, { fresh: true }).catch(() => {});
+  const answers = [];
+  globalThis.fetch = () => new Promise((resolve) => answers.push(() => resolve(new Response("", { status: 429 }))));
+  const ask = (id) => fetchOpenMeteo({ latitude: 41, longitude: 54 }, undefined, { id, model: id }, { fresh: true })
+    .then(assert.fail, (error) => error);
+  const early = ask("early");
+  const late = ask("late");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(answers.length, 2);
+  answers[0]();
+  await early;
+  context.mock.timers.tick(400);
+  answers[1]();
+  await late;
+  context.mock.timers.tick(1600);
+  let asked = 0;
+  globalThis.fetch = async () => { asked++; throw new TypeError("offline"); };
+  await ask("retry");
+  assert.equal(asked, 1);
+});
+
+test("a probe that fails for another reason releases the queued models together", async (context) => {
+  const original = globalThis.fetch;
+  context.after(() => { globalThis.fetch = original; });
+  const ask = (id) => fetchOpenMeteo({ latitude: 31, longitude: 44 }, undefined, { id, model: id }, { fresh: true });
+  globalThis.fetch = async () => new Response("", { status: 429 });
+  await assert.rejects(ask("limited"), /limit/);
+  allowOpenMeteoProbe();
+  let active = 0;
+  let most = 0;
+  globalThis.fetch = async () => {
+    most = Math.max(most, ++active);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    active--;
+    throw new DOMException("Timed out", "TimeoutError");
+  };
+  await Promise.allSettled(Array.from({ length: 6 }, (_, i) => ask(`slow-${i}`)));
+  assert.equal(most, 5);
+});
+
+test("one probe gates all models after a short 429 and aborted waiters never dispatch", async (context) => {
+  const original = globalThis.fetch;
+  context.after(() => { globalThis.fetch = original; });
+  const place = { latitude: 12.34, longitude: 56.78 };
+  const ask = (id, signal) => fetchOpenMeteo(place, signal, { id, model: id }, { fresh: true });
   let calls = 0;
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async () => {
     calls++;
-    if (url.searchParams.get("models") === "gfs_seamless") {
-      return new Response("", { status: 429, headers: { "Retry-After": "1.5" } });
-    }
+    return new Response("", { status: 429, headers: { "Retry-After": "0" } });
+  };
+  const burst = await Promise.allSettled(Array.from({ length: 19 }, (_, i) => ask(`burst-${i}`)));
+  assert.ok(burst.every(({ reason }) => reason?.rateLimited));
+  assert.equal(calls, 6);
+  allowOpenMeteoProbe();
+  let release;
+  globalThis.fetch = async () => {
+    calls++;
+    await new Promise((resolve) => { release = resolve; });
     return Response.json(openMeteo(Math.floor(Date.now() / HOUR) * HOUR));
   };
   const controller = new AbortController();
-  const started = Date.now();
-  const pending = fetchOpenMeteo(
-    { latitude: 12.34, longitude: 56.78 },
-    controller.signal,
-    { id: "backoff-abort-test", model: "gfs_seamless" },
-    { fresh: true },
-  );
-  // Wait for the first 429 response to enter backoff, then abort immediately.
-  await new Promise((r) => setTimeout(r, 30));
-  controller.abort(new Error("aborted in backoff"));
-  await assert.rejects(pending, /aborted in backoff/);
-  assert.equal(calls, 1);
-  assert.ok(Date.now() - started < 500, "backoff sleep must abort immediately");
+  const first = ask("probe");
+  const pending = ask("cancelled", controller.signal);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls, 7);
+  controller.abort(new Error("cancelled"));
+  await assert.rejects(pending, /cancelled/);
+  release();
+  await first;
+  assert.equal(calls, 7);
 
   // All 6 slots must be free again: 6 concurrent requests must all reach fetch before any answers.
   let dispatched = 0;
@@ -853,7 +918,7 @@ test("fetchOpenMeteo aborts promptly during 429 backoff without holding the slot
     const timer = setTimeout(() => openGate(), 1000);
     await gate;
     clearTimeout(timer);
-    assert.equal(dispatched, 6, "a slot was still held after the aborted backoff");
+    assert.equal(dispatched, 6, "a slot was still held after the probe");
     for (const result of await Promise.all(batch)) assert.equal(result.status, "ok");
   } finally {
     // On failure, drop any request still queued so it cannot reach the real fetch once

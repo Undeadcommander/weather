@@ -7,42 +7,65 @@ const forecasts = createRequestCache({ capacity: 64 });
 const limitOpenMeteo = createConcurrencyLimiter(6);
 const FORECAST_TTL = 5 * 60_000;
 const REQUEST_TIMEOUT = 10_000;
-// Budget for one request, plus a possible 429 retry, counted from when it gets a slot.
-const RUN_DEADLINE = 20_000;
-// Separate cap on time spent waiting for a slot, so a slow wave cannot starve later ones of
-// their run budget but a hung Open-Meteo still cannot hold the queue indefinitely.
 const QUEUE_WAIT = 45_000;
 
-function sleepAbortable(ms, signal) {
-  if (signal?.aborted) return Promise.reject(signal.reason);
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
+// The quota is shared across models. Only the dashboard schedules retries. Once the
+// wait ends, let one request test the quota before releasing the rest of the queue.
+let cooldown;
+let probe;
+
+export function allowOpenMeteoProbe() {
+  if (cooldown) cooldown.until = 0;
 }
 
-function rateLimitDelay(retryAfter) {
-  if (!retryAfter) return 750 + Math.random() * 500;
-  const seconds = Number(retryAfter);
-  return Math.max(0, Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now());
-}
-
-// Open-Meteo says how long an hourly or daily limit still lasts. Asking again before then can't help.
-function limitError(response) {
+function recordLimit(response) {
   const error = new Error("Open-Meteo limit reached");
-  const delay = rateLimitDelay(response.headers.get("Retry-After"));
+  error.rateLimited = true;
+  const header = response.headers.get("Retry-After");
+  const now = Date.now();
+  const delay = Number.isFinite(Number(header)) ? Number(header) * 1000 : Date.parse(header) - now;
   if (delay > 2000 && delay < 25 * HOUR) {
-    error.retryAt = Date.now() + delay;
+    error.retryAt = now + delay;
     error.daily = response.headers.get("X-RateLimit-Window") === "86400";
   }
-  return error;
+  // Ends before the dashboard's first retry (2 s). Late answers from the same burst don't extend it,
+  // or that retry would be turned away without asking.
+  const until = error.retryAt ?? now + 1500;
+  if (!cooldown || cooldown.until <= now || error.retryAt && until >= cooldown.until) cooldown = { until, error };
+  return cooldown.error;
+}
+
+async function request(url, signal) {
+  while (probe) await probe;
+  signal.throwIfAborted();
+  if (cooldown?.until > Date.now()) throw cooldown.error;
+  const checking = cooldown;
+  let release;
+  if (checking) probe = new Promise((resolve) => { release = resolve; });
+  try {
+    const response = await fetch(url, {
+      signal: anySignal([signal, AbortSignal.timeout(REQUEST_TIMEOUT)]),
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "manual",
+    });
+    if (response.status === 429) {
+      const error = recordLimit(response);
+      await response.body?.cancel();
+      throw error;
+    }
+    if (checking === cooldown) cooldown = undefined;
+    return response;
+  } catch (error) {
+    // Any other failure says nothing about the quota. Don't make the queue time out one by one.
+    if (checking === cooldown && !error?.rateLimited && !signal.aborted) cooldown = undefined;
+    throw error;
+  } finally {
+    if (checking) {
+      probe = undefined;
+      release();
+    }
+  }
 }
 
 async function outsideDomain(response) {
@@ -98,29 +121,7 @@ export async function fetchOpenMeteo({ latitude, longitude }, signal, source = {
   return forecasts(`${source.id}|${url.href}`, (shared) => {
     const queuedSignal = anySignal([shared, AbortSignal.timeout(QUEUE_WAIT)]);
     return limitOpenMeteo(async () => {
-      // The run budget starts at dispatch, so time spent queued for a slot never eats into it.
-      const deadlineAt = performance.now() + RUN_DEADLINE;
-      const runSignal = anySignal([shared, AbortSignal.timeout(RUN_DEADLINE)]);
-      function request() {
-        const remaining = deadlineAt - performance.now();
-        if (remaining <= 0) throw new DOMException("Open-Meteo deadline exceeded", "TimeoutError");
-        const timeout = AbortSignal.timeout(Math.min(REQUEST_TIMEOUT, remaining));
-        return fetch(url, {
-          signal: anySignal([runSignal, timeout]),
-          credentials: "omit",
-          referrerPolicy: "no-referrer",
-          redirect: "manual",
-        });
-      }
-      let response = await request();
-      if (response.status === 429) {
-        const delay = rateLimitDelay(response.headers.get("Retry-After"));
-        if (delay <= 2000 && deadlineAt - performance.now() - delay >= 2500) {
-          await response.body?.cancel();
-          await sleepAbortable(delay, runSignal);
-          response = await request();
-        }
-      }
+      const response = await request(url, shared);
       if (response.status === 400 && source.model && await outsideDomain(response)) {
         // Regional models answer with an error for places beyond their domain.
         return {
@@ -130,7 +131,7 @@ export async function fetchOpenMeteo({ latitude, longitude }, signal, source = {
       }
       if (!response.ok) {
         await response.body?.cancel();
-        throw response.status === 429 ? limitError(response) : new Error("Open-Meteo forecast unavailable");
+        throw new Error("Open-Meteo forecast unavailable");
       }
       const data = await readJson(response);
       const retrievedAt = Date.now();

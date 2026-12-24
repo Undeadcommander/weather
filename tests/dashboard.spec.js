@@ -147,7 +147,8 @@ const hourAt = (box, hour) => ({ x: 42 + (box.width - 48) * hour / 23, y: 120 })
 
 test("compares individual models in the Worker build and preserves model choices", async ({ page }) => {
   let gemRequests = 0;
-  const requests = await mockDashboard(page, { forecast: async (route, source) => {
+  await page.clock.install({ time: START + 15_000 });
+  const requests = await mockDashboard(page, { fixedTime: false, forecast: async (route, source) => {
     if (source !== "gem" || ++gemRequests !== 1) return false;
     await route.fulfill({ status: 429, headers: { "Access-Control-Allow-Origin": "*" } });
     return true;
@@ -772,6 +773,7 @@ test("the day strip offers only reported dates, with highs, lows and the widest 
   await expect(days.nth(4)).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#hour")).toHaveText("Wed, Dec 2, 9 AM PST");
   await expectReporting(page, 1);
+  await openSources(page);
   await expect(card(page, "open-meteo").locator(".source-status")).toHaveText("No temperature this day");
   await expect(card(page, "met-norway")).toHaveAttribute("data-status", "ok");
 
@@ -1021,13 +1023,15 @@ test("switches cities with keyboard and pointer, uses local time, and saves the 
   await expect(page.locator("#place-button")).toHaveText(/London, England/);
   await expectReporting(page, 2);
   // The heading says it once for the whole region.
+  await expect(page.locator("#place-button")).toBeFocused();
+  await openSources(page);
   await expect(page.locator('.source-group[data-region="north-america"] .source-group-head')).toContainText("Doesn’t cover London");
   await expect(card(page, "nws").locator(".source-status")).toBeHidden();
+  await closeSources(page);
   await expect(readingRow(page, "nws")).toContainText("Not covered here");
   await expect(page.locator("#hour")).toContainText("5 PM GMT");
   expect(requests.filter(({ latitude }) => latitude === LONDON.latitude).map(({ source }) => source).sort())
     .toEqual(["met-norway", "open-meteo"]);
-  await expect(page.locator("#place-button")).toBeFocused();
   await page.reload();
   await expect(page.locator("#place-button")).toHaveText(/London, England/);
   await (await openPlace(page)).fill("London");
@@ -1177,6 +1181,7 @@ test("shows the saved forecast with its age on the next visit until fresh ones r
     await initialForecast(page);
     await expect(page.locator("#now-temperature")).toHaveText(/^\d+°$/);
     await expect(note).toHaveText("Some saved 2 hr ago, updating…");
+    await openSources(page);
     await expect(card(page, "open-meteo")).toHaveClass(/\bloading\b/);
     unblock();
     await expect(note).toHaveText("This hour, across your sources");
@@ -1286,7 +1291,9 @@ test("says when Open-Meteo's daily limit ends, stops asking, and loads it then",
   const row = readingRow(page, "open-meteo");
   const back = /^Daily limit reached, back at \d{1,2}(:\d\d)? [AP]M$/;
   await expect(row.locator("td:visible")).toHaveText(back);
+  await openSources(page);
   await expect(card(page, "open-meteo").locator(".source-status")).toHaveText(back);
+  await closeSources(page);
   expect(asked).toBe(1);
   await page.clock.runFor(30 * 60_000);
   expect(asked).toBe(1);
@@ -1540,8 +1547,8 @@ test("keeps loaded forecasts when a fresh device fix barely moves", async ({ pag
 
 for (const permission of ["granted", "prompt"]) {
   test(`${permission === "granted" ? "shows" : "skips"} the remembered device fix while a slow first fix is ${permission === "granted" ? "found" : "requested again"}`, async ({ page }) => {
-    await page.addInitScript((state) => {
-      localStorage.setItem("skylens.device-fix.v1", JSON.stringify({ latitude: 42.36, longitude: -71.06, timestamp: Date.now() - 86_400_000 }));
+    await page.addInitScript(({ state, timestamp }) => {
+      localStorage.setItem("skylens.device-fix.v1", JSON.stringify({ latitude: 42.36, longitude: -71.06, timestamp }));
       Object.defineProperty(navigator, "permissions", { value: { query: async () => ({ state }) } });
       // No cached position: the first fix only arrives when the test finishes it.
       Object.defineProperty(navigator, "geolocation", { value: {
@@ -1549,7 +1556,7 @@ for (const permission of ["granted", "prompt"]) {
           window.finishLocationCheck = () => success({ coords: { latitude: 42.3616, longitude: -71.0581 }, timestamp: Date.now() });
         },
       } });
-    }, permission);
+    }, { state: permission, timestamp: START - 86_400_000 });
     const requests = await mockDashboard(page);
     await initialForecast(page);
     await openPlace(page);
@@ -1789,6 +1796,11 @@ test("the northern lights move only in their theme, on screen, and with motion w
   };
   await expect(lights).toBeVisible();
   await expect.poll(moves).toBe(true);
+  await page.evaluate(() => { document.documentElement.dataset.slow = ""; });
+  await expect(lights).toBeHidden();
+  await expect.poll(moves).toBe(false);
+  await page.evaluate(() => { delete document.documentElement.dataset.slow; });
+  await expect.poll(moves).toBe(true);
   await page.setViewportSize({ width: 1440, height: 400 });
   await page.evaluate(() => scrollTo(0, 400));
   await expect.poll(moves).toBe(false);
@@ -1828,6 +1840,20 @@ test("the northern lights move only in their theme, on screen, and with motion w
   await initialForecast(page);
   expect(await moves()).toBe(false);
   expect(await lights.evaluate((canvas) => canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.some(Boolean))).toBe(true);
+});
+
+test("the northern lights are already drawn when their theme starts to cross-fade in", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference" });
+  await mockDashboard(page);
+  await initialForecast(page);
+  await page.evaluate(() => document.addEventListener("themechange", () => {
+    const canvas = document.querySelector("#aurora");
+    window.lightsDrawn = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.some(Boolean);
+  }));
+  await chooseTheme(page, "Full Moon");
+  await expect.poll(() => page.evaluate(() => window.lightsDrawn)).toBe(false);
+  await chooseTheme(page, "Northern Lights");
+  await expect.poll(() => page.evaluate(() => window.lightsDrawn)).toBe(true);
 });
 
 // Axe can't judge words over a picture, so this compares them with the pixels behind them.
@@ -1946,4 +1972,314 @@ test("themes work when local storage is blocked", async ({ page }) => {
   await initialForecast(page);
   await chooseTheme(page, "Northern Lights");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+});
+
+for (const revoked of ["before reload", "while open"]) {
+  test(`device permission revoked ${revoked} clears coordinates and stops using them`, async ({ page }) => {
+    await page.addInitScript(({ revoked, timestamp }) => {
+      const permission = Object.assign(new EventTarget(), { state: revoked ? "denied" : "granted" });
+      Object.defineProperty(navigator, "permissions", { value: { query: async () => permission } });
+      window.revoke = () => {
+        permission.state = "denied";
+        permission.dispatchEvent(new Event("change"));
+      };
+      const location = { name: "Current location", country: "", countryCode: "", region: "",
+        latitude: 42.36, longitude: -71.06, timezone: "America/New_York" };
+      localStorage.setItem("skylens.preferences.v1", JSON.stringify({ location, unit: "C" }));
+      localStorage.setItem("skylens.device-fix.v1", JSON.stringify({ ...location, timestamp }));
+      localStorage.setItem("skylens.forecasts.v1", JSON.stringify({ location, sources: [] }));
+    }, { revoked: revoked === "before reload", timestamp: START - 60_000 });
+    const requests = await mockDashboard(page);
+    await initialForecast(page);
+    if (revoked === "while open") {
+      await expect(page.locator("#place-name")).toHaveText("Device location");
+      requests.length = 0;
+      await page.evaluate(() => window.revoke());
+    }
+    await expect(page.locator("#place-name")).toHaveText("San Francisco");
+    await initialForecast(page);
+    expect(requests.some(({ latitude }) => latitude === 42.36)).toBe(false);
+    expect(await page.evaluate(() => localStorage.getItem("skylens.device-fix.v1"))).toBeNull();
+    expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("42.36");
+    await expect(page.locator('[data-unit="C"]')).toHaveAttribute("aria-pressed", "true");
+  });
+}
+
+for (const changeFirst of [true, false]) {
+  test(`location denial survives a permission event ${changeFirst ? "before" : "after"} the error`, async ({ page }) => {
+    await page.addInitScript(({ changeFirst, timestamp }) => {
+      localStorage.setItem("skylens.device-fix.v1", JSON.stringify({ latitude: 42.36, longitude: -71.06, timestamp }));
+      const permission = Object.assign(new EventTarget(), { state: "prompt" });
+      Object.defineProperty(navigator, "permissions", { value: { query: async () => permission } });
+      Object.defineProperty(navigator, "geolocation", { value: { getCurrentPosition(_success, fail) {
+        permission.state = "denied";
+        if (changeFirst) permission.dispatchEvent(new Event("change"));
+        fail({ code: 1 });
+        if (!changeFirst) permission.dispatchEvent(new Event("change"));
+      } } });
+    }, { changeFirst, timestamp: START });
+    await mockDashboard(page);
+    await initialForecast(page);
+    await openPlace(page);
+    await page.locator("#detect-location").click();
+    await expect(page.locator("#geo-status")).toHaveText("Location access was denied. Search for a city instead.");
+    await expect(page.locator("#detect-location")).toBeEnabled();
+  });
+}
+
+test("typing a city supersedes detection before a result is selected", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "geolocation", { value: { getCurrentPosition(success) {
+      window.finish = () => success({ coords: { latitude: 42.36, longitude: -71.06 }, timestamp: Date.now() });
+    } } });
+  });
+  const requests = await mockDashboard(page);
+  const input = await openPlace(page);
+  await page.locator("#detect-location").click();
+  await input.fill("London");
+  await expect(cityOptions(page)).toHaveCount(2);
+  await page.evaluate(() => window.finish());
+  await expect(input).toHaveValue("London");
+  await expect(cityOptions(page).first()).toBeVisible();
+  expect(requests.some(({ latitude }) => latitude === 42.36)).toBe(false);
+});
+
+test("a failed manual refresh retries the network even with a warm cache", async ({ page }) => {
+  await page.clock.install({ time: START + 15_000 });
+  let calls = 0;
+  await mockDashboard(page, { fixedTime: false, forecast: async (route, source) => {
+    if (source !== "open-meteo" || ++calls === 1) return false;
+    await route.fulfill({ status: 503, json: {}, headers: { "Access-Control-Allow-Origin": "*" } });
+    return true;
+  } });
+  await initialForecast(page);
+  await page.locator("#refresh").click();
+  const row = readingRow(page, "open-meteo");
+  await expect(row).toHaveAttribute("data-status", "stale");
+  await page.clock.fastForward(3_000);
+  await expect.poll(() => calls).toBe(3);
+  await expect(row).toHaveAttribute("data-status", "stale");
+});
+
+test("switching off mid-retry allows an immediate reload on re-enable", async ({ page }) => {
+  await page.clock.install({ time: START + 15_000 });
+  let calls = 0;
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await mockDashboard(page, { fixedTime: false, forecast: async (route, source) => {
+    if (source !== "met-norway") return false;
+    calls++;
+    if (calls === 2) await held;
+    if (calls > 1) return false;
+    await route.fulfill({ status: 503, json: {} });
+    return true;
+  } });
+  try {
+    const row = readingRow(page, "met-norway");
+    await expect(row).toHaveAttribute("data-status", "unavailable");
+    await page.clock.fastForward(3_000);
+    await expect.poll(() => calls).toBe(2);
+    await toggleSource(page, "MET Norway", false);
+    release();
+    await toggleSource(page, "MET Norway", true);
+    await expect(row).toHaveAttribute("data-status", "ok");
+    expect(calls).toBe(3);
+  } finally {
+    release();
+  }
+});
+
+test("waking with expired forecasts shows loading until the providers answer", async ({ page }) => {
+  await page.clock.install({ time: START + 15_000 });
+  let sleeping = false;
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await mockDashboard(page, { fixedTime: false, forecast: async (route, source) => {
+    if (!sleeping) return false;
+    await held;
+    if (source === "open-meteo") return false;
+    await route.fulfill({ json: { ...fixture(source), retrievedAt: START + 7 * HOUR } });
+    return true;
+  } });
+  try {
+    await initialForecast(page);
+    sleeping = true;
+    await page.clock.fastForward(7 * HOUR);
+    await expect(page.locator("#now-condition")).toHaveText("Loading forecast");
+    await expect(page.locator("#empty")).toBeHidden();
+    release();
+    await initialForecast(page);
+  } finally {
+    release();
+  }
+});
+
+test("hidden hours and a due retry coalesce on return without moving a chosen hour", async ({ page }) => {
+  await page.clock.install({ time: START + 15_000 });
+  let fail = true;
+  const requests = await mockDashboard(page, { fixedTime: false, forecast: async (route, source) => {
+    if (!fail || source !== "open-meteo") return false;
+    await route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": "*" } });
+    return true;
+  } });
+  await expectReporting(page, 2);
+  await expect(readingRow(page, "open-meteo")).toHaveAttribute("data-status", "unavailable");
+  await page.locator("#hour-on").click();
+  const selected = await page.locator("#hour").textContent();
+  const hide = (hidden) => page.evaluate((value) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await hide(true);
+  fail = false;
+  await page.clock.fastForward(10_000);
+  await page.clock.fastForward(3 * HOUR);
+  expect(requests).toHaveLength(3);
+  await hide(false);
+  await initialForecast(page);
+  await expect(page.locator("#refresh")).toHaveAttribute("aria-busy", "false");
+  expect(requests).toHaveLength(6);
+  await expect(page.locator("#hour")).toHaveText(selected);
+});
+
+test("metric changes leave the calendar and closed picker alone and scrubbing skips equal readings", async ({ page }) => {
+  await mockDashboard(page);
+  await initialForecast(page);
+  const changes = await page.evaluate(() => {
+    const observe = (selector) => {
+      const observer = new MutationObserver(() => {});
+      observer.observe(document.querySelector(selector), { subtree: true, attributes: true, childList: true });
+      return () => observer.takeRecords().length;
+    };
+    const days = observe("#day-strip");
+    const picker = observe("#sources");
+    const wind = document.querySelector('[data-metric="wind"]');
+    wind.click();
+    const dashboard = observe("#main");
+    wind.click();
+    const repeat = dashboard();
+    const rows = observe("#detail-rows");
+    document.querySelector("#hour-on").click();
+    return { days: days(), picker: picker(), repeat, rows: rows() };
+  });
+  expect(changes).toEqual({ days: 0, picker: 0, repeat: 0, rows: 0 });
+});
+
+test("only the changed precipitation lane is replaced on refresh", async ({ page }) => {
+  let change = false;
+  await mockDashboard(page, { forecast: async (route, source) => {
+    if (!change || source !== "open-meteo") return false;
+    const data = openMeteoFixture(fixture(source));
+    data.hourly.weather_code[1] = 61;
+    await route.fulfill({ json: data, headers: { "Access-Control-Allow-Origin": "*" } });
+    return true;
+  } });
+  await initialForecast(page);
+  await metric(page, "Precipitation").click();
+  const lanes = page.locator(".lane");
+  await expect(lanes).toHaveCount(3);
+  await lanes.evaluateAll((nodes) => { window.originalLanes = nodes; });
+  for (change of [false, true]) {
+    await page.locator("#refresh").click();
+    await expect(page.locator("#refresh")).toHaveAttribute("aria-busy", "false");
+    expect(await lanes.evaluateAll((nodes) => nodes.filter((node) =>
+      !window.originalLanes.includes(node)).map((node) => node.dataset.source))).toEqual(change ? ["open-meteo"] : []);
+  }
+});
+
+test("an open tab refreshes hourly and retires expired data during an outage", async ({ page }) => {
+  await page.clock.install({ time: START + 15_000 });
+  let down = false;
+  const requests = await mockDashboard(page, { fixedTime: false, forecast: async (route) => {
+    if (down) await route.fulfill({ status: 503, json: {} });
+    return down;
+  } });
+  await initialForecast(page);
+  down = true;
+  await page.clock.fastForward(HOUR);
+  await expect(page.locator('#detail-rows [data-status="stale"]')).toHaveCount(3);
+  expect(requests.length).toBeGreaterThanOrEqual(6);
+  await page.clock.fastForward(6 * HOUR);
+  await expect(page.locator('#detail-rows [data-status="unavailable"]')).toHaveCount(3);
+  await expect(page.locator("#now-temperature")).toBeEmpty();
+});
+
+for (const manual of [false, true]) {
+  test(`late current-hour data respects ${manual ? "a manual selection" : "the automatic selection"}`, async ({ page }) => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await mockDashboard(page, { forecast: async (route, source) => {
+      if (source !== "met-norway") {
+        await held;
+        return false;
+      }
+      const data = fixture(source);
+      data.rows.shift();
+      await route.fulfill({ json: data });
+      return true;
+    } });
+    try {
+      await expect(page.locator("#hour")).toContainText("10 AM PST");
+      if (manual) await page.locator("#hour-on").click();
+      release();
+      await initialForecast(page);
+      await expect(page.locator("#hour")).toContainText(manual ? "11 AM PST" : "9 AM PST");
+    } finally {
+      release();
+    }
+  });
+}
+
+test("fractional-offset midnight updates Today and narrow precipitation labels stay separate", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.clock.install({ time: START + HOUR + 15_000 });
+  await page.addInitScript(() => localStorage.setItem("skylens.preferences.v1", JSON.stringify({
+    location: { name: "Delhi", country: "India", countryCode: "IN", region: "", timezone: "Asia/Kolkata", latitude: 28.65, longitude: 77.2 },
+  })));
+  await mockDashboard(page, { fixedTime: false });
+  await expectReporting(page, 2);
+  const first = page.locator("#days .day").first();
+  await expect(first).toHaveAttribute("data-day", "2026-11-22");
+  await page.clock.fastForward(35 * 60_000);
+  await expect(first).toHaveAttribute("data-day", "2026-11-23");
+  await metric(page, "Precipitation").click();
+  const bounds = await page.locator("#strip-hours span:visible").evaluateAll(labels => labels.map(label => label.getBoundingClientRect()));
+  expect(bounds.length).toBeGreaterThan(1);
+  for (let i = 1; i < bounds.length; i++) expect(bounds[i].left).toBeGreaterThan(bounds[i - 1].right);
+});
+
+test("a ten-day forecast offers desktop navigation only when it overflows", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await mockDashboard(page, { forecast: async (route, source) => {
+    if (source !== "met-norway") return false;
+    const data = fixture(source);
+    data.rows = Array.from({ length: 225 }, (_, i) => ({ ...data.rows[0], t: START + i * HOUR }));
+    await route.fulfill({ json: data });
+    return true;
+  } });
+  await initialForecast(page);
+  await expect(page.locator("#days .day")).toHaveCount(10);
+  await page.locator("#days-on").click();
+  await expect(page.locator("#days-on")).toHaveAttribute("aria-disabled", "true");
+  await expect(page.locator("#days .day").last()).toBeInViewport({ ratio: .99 });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator("#days-on")).toBeHidden();
+});
+
+test("six-hour outlooks are marked separately from hourly precipitation", async ({ page }) => {
+  await mockDashboard(page, { forecast: async (route, source) => {
+    if (source !== "met-norway") return false;
+    const data = fixture(source);
+    data.rows = [{ ...data.rows[0], condition: "snow", conditionHours: 6 }];
+    await route.fulfill({ json: data });
+    return true;
+  } });
+  await initialForecast(page);
+  await expect(page.locator("#now dt").first()).toHaveText("Precip.");
+  await expect(page.locator("thead th").nth(3)).toContainText("Precip.");
+  await expect(readingRow(page, "met-norway").locator(".sky-period")).toBeVisible();
+  await metric(page, "Precipitation").click();
+  const strip = page.locator('.lane[data-source="met-norway"] .strip');
+  await expect(strip).toHaveAttribute("aria-label", "6-hour outlook: Snow, 9 AM to 3 PM");
+  await expect(page.locator("#verdict-title")).toHaveText("Dry");
 });

@@ -57,7 +57,7 @@ export function createAurora(canvas, toggle) {
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const root = document.documentElement;
   let curtains = null;
-  let onScreen = true;
+  let onScreen = false;
   let frame = 0;
   let last = 0;
   // Seconds of motion so far. It stands still with the picture, so nothing jumps when the motion goes on.
@@ -65,7 +65,7 @@ export function createAurora(canvas, toggle) {
 
   try { toggle.checked = localStorage.getItem(STORE_KEY) !== "off"; } catch {}
 
-  const isShown = () => root.dataset.theme === "dark" && !root.dataset.palette;
+  const isShown = () => root.dataset.theme === "dark" && !root.dataset.palette && !("slow" in root.dataset);
 
   function draw() {
     curtains ??= CURTAINS.map(hang);
@@ -93,11 +93,12 @@ export function createAurora(canvas, toggle) {
     draw();
   }
 
-  function update() {
+  function update(event) {
     cancelAnimationFrame(frame);
     frame = 0;
-    if (!isShown()) return;
-    draw();
+    if (document.hidden || !isShown()) return;
+    // The observer only reports later, but a theme's cross-fade needs the picture at once.
+    if (onScreen || event?.type === "themechange") draw();
     if (onScreen && toggle.checked && !reducedMotion.matches) {
       last = performance.now();
       frame = requestAnimationFrame(move);
@@ -105,6 +106,7 @@ export function createAurora(canvas, toggle) {
   }
 
   document.addEventListener("themechange", update);
+  document.addEventListener("visibilitychange", update);
   toggle.addEventListener("change", () => {
     try { localStorage.setItem(STORE_KEY, toggle.checked ? "on" : "off"); } catch {}
     update();
@@ -115,5 +117,5 @@ export function createAurora(canvas, toggle) {
     if (next === onScreen) return;
     onScreen = next;
     update();
-  }).observe(canvas.closest(".band"));
+  }).observe(canvas);
 }

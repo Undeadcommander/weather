@@ -94,7 +94,7 @@
               <span class="switch"><input id="moving-lights" type="checkbox" role="switch" checked><span class="track"></span></span>
             </label>
           </div>
-          <p class="hint">At the top of the page, temperature is the average of your sources. Rain, wind and humidity are the middle values.</p>
+          <p class="hint">At the top of the page, temperature is the average of your sources. Precipitation chance, wind and humidity are the middle values.</p>
           <p class="hint">Your settings and last forecast stay in this browser. No account, no tracking.</p>
         </div>
       </div>
@@ -103,7 +103,7 @@
         <svg id="now-icon" class="icon now-icon" aria-hidden="true"><use href="#icon-cloud"/></svg>
         <p class="now-sky"><strong id="now-condition">Loading forecast</strong><span id="now-note">Sources appear as they answer</span></p>
         <dl>
-          <div><dt>Rain</dt><dd id="now-rain">—</dd></div>
+          <div><dt><abbr title="Chance of precipitation">Precip.</abbr></dt><dd id="now-rain">—</dd></div>
           <div><dt>Wind</dt><dd id="now-wind">—</dd></div>
           <div><dt>Humidity</dt><dd id="now-humidity">—</dd></div>
         </dl>
@@ -164,7 +164,7 @@
             <th scope="col">Source</th>
             <th scope="col">Sky</th>
             <th scope="col">Temp</th>
-            <th scope="col">Rain <i>%</i></th>
+            <th scope="col"><abbr title="Chance of precipitation">Precip.</abbr> <i>%</i></th>
             <th scope="col">Wind <i id="wind-unit"></i></th>
             <th scope="col"><span class="wide">Humidity</span><span class="narrow">Hum.</span> <i>%</i></th>
           </tr></thead>

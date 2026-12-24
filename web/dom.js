@@ -22,8 +22,17 @@ export function icon(name) {
 }
 
 export function setIcon(svg, name) {
+  if (svg.dataset.weather === name) return;
   svg.querySelector("use").setAttribute("href", `#icon-${name}`);
   svg.dataset.weather = name;
+}
+
+export function setText(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+
+export function setAttribute(node, name, value) {
+  if (node.getAttribute(name) !== value) node.setAttribute(name, value);
 }
 
 // A short sample of a source's line, in its color and dash.

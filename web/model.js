@@ -2,7 +2,7 @@ import { CONDITIONS, DEFAULT_LOCATION, HOUR, SOURCES, validTimeZone } from "../s
 
 export const METRICS = {
   temp: { label: "temperature", F: "°", C: "°" },
-  rain: { label: "rain chance", F: "%", C: "%" },
+  rain: { label: "precipitation chance", F: "%", C: "%" },
   wind: { label: "wind", F: " mph", C: " km/h" },
   humidity: { label: "humidity", F: "%", C: "%" },
   precip: { label: "precipitation data" },
@@ -287,6 +287,11 @@ const WET = new Set(["drizzle", "rain", "freezingRain", "sleet", "hail", "snow",
 
 // What falls in one hour: { name, icon, chance, amount }, or null when the source doesn't say.
 export function precipitation(row, unit) {
+  if (row?.conditionHours === 6) return null;
+  return precipitationSummary(row, unit);
+}
+
+function precipitationSummary(row, unit) {
   const chance = displayNumber(row?.rain, "rain", unit);
   const amount = snowAmount(row, unit);
   const info = conditionInfo(row);
@@ -299,16 +304,32 @@ export function precipitation(row, unit) {
   return info || chance !== null || amount === 0 ? { name: "Dry", icon: null, chance, amount: null } : null;
 }
 
+// A six-hour outlook can begin the previous evening. Keep it out of hourly verdicts.
+export function stripReading(byTime, time, unit) {
+  for (let offset = 0; offset < 6; offset++) {
+    const row = byTime.get(time - offset * HOUR);
+    if (row?.conditionHours === 6) {
+      const summary = precipitationSummary(row, unit);
+      return summary && { ...summary, periodStart: row.t };
+    }
+    if (row) return offset ? null : precipitation(row, unit);
+  }
+  return null;
+}
+
 // Joins neighboring hours with the same precipitation into runs for one source's strip.
 // detail is the snow that falls in the run, or its highest chance. end is exclusive; alone marks a
 // single reading with nothing reported on either side.
 export function precipitationRuns(times, byTime, unit) {
-  const cells = times.map((time) => precipitation(byTime.get(time), unit));
+  const cells = times.map((time) => stripReading(byTime, time, unit));
   const runs = [];
   cells.forEach((cell, index) => {
     if (!cell) return;
     let run = runs.at(-1);
-    if (run?.end !== index || run.name !== cell.name) runs.push(run = { name: cell.name, icon: cell.icon, start: index, cells: [] });
+    if (run?.end !== index || run.name !== cell.name || run.periodStart !== cell.periodStart) {
+      runs.push(run = { name: cell.name, icon: cell.icon, start: index, cells: [] });
+      if (cell.periodStart != null) run.periodStart = cell.periodStart;
+    }
     run.end = index + 1;
     run.cells.push(cell);
   });
@@ -321,7 +342,7 @@ export function precipitationRuns(times, byTime, unit) {
     return {
       ...run, detail: run.icon ? snow || chance : "",
       label: [run.name, snow, chance && `up to ${chance} chance`].filter(Boolean).join(", "),
-      alone: hours.length === 1 && !cells[run.start - 1] && !cells[run.end],
+      alone: run.periodStart == null && hours.length === 1 && !cells[run.start - 1] && !cells[run.end],
     };
   });
 }
@@ -359,10 +380,9 @@ export function hourVerdict(entries, metric, unit) {
 export function currentSummary(rows) {
   const readings = rows.filter(Boolean);
   if (!readings.length) return null;
+  const hourly = readings.filter((row) => !row.conditionHours && conditionInfo(row));
   const counts = new Map();
-  for (const row of readings) {
-    if (conditionInfo(row)) counts.set(row.condition, (counts.get(row.condition) ?? 0) + 1);
-  }
+  for (const row of hourly) counts.set(row.condition, (counts.get(row.condition) ?? 0) + 1);
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
   const condition = ranked[0]?.[0];
   const isTied = ranked.length > 1 && ranked[0][1] === ranked[1][1];
@@ -371,7 +391,7 @@ export function currentSummary(rows) {
     rain: median(readings.map(({ rain }) => rain)),
     wind: median(readings.map(({ wind }) => wind)),
     humidity: median(readings.map(({ humidity }) => humidity)),
-    condition: isTied ? null : conditionInfo(readings.find((row) => row.condition === condition)),
+    condition: isTied ? null : conditionInfo(hourly.find((row) => row.condition === condition)),
     isTied,
   };
 }

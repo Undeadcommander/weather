@@ -1,14 +1,14 @@
-import { HOUR, SOURCES } from "../shared/weather.js";
+import { DEFAULT_LOCATION, HOUR, SOURCES } from "../shared/weather.js";
 import { fetchBrightSky } from "../shared/bright-sky.js";
-import { fetchOpenMeteo } from "../shared/open-meteo.js";
+import { allowOpenMeteoProbe, fetchOpenMeteo } from "../shared/open-meteo.js";
 import { fetchBrowserForecast, findBrowserLocations } from "../shared/browser-providers.js";
 import {
   METRICS, REGIONS, atHour, averageReading, compareSources, currentSummary, dateChoices, dateKey, dayOverview,
   detailLabel, displayNumber, formatValue, hourLabel, lineSlots, localHour, locationLabel, normalizePreferences,
-  precipitation, regionCovers, samePlace, spread, timesForDay, widestGap,
+  regionCovers, samePlace, spread, stripReading, timesForDay, widestGap,
 } from "./model.js";
-import { ageLabel, packForecasts, savedNote, unpackForecasts, usable } from "./saved-forecasts.js";
-import { $, lineKey, setIcon, text } from "./dom.js";
+import { MAX_FORECAST_AGE, ageLabel, packForecasts, savedNote, unpackForecasts, usable } from "./saved-forecasts.js";
+import { $, lineKey, setAttribute, setIcon, setText, text } from "./dom.js";
 import { createChart } from "./chart.js";
 import { createDayStrip } from "./day-strip.js";
 import { createPopover } from "./popover.js";
@@ -23,14 +23,20 @@ createAurora($("aurora"), $("moving-lights"));
 initializeTheme();
 
 const STORE_KEY = "skylens.preferences.v1";
+const FORECASTS_KEY = "skylens.forecasts.v1";
+const DEVICE_FIX_KEY = "skylens.device-fix.v1";
+const DEVICE_FIX_MAX_AGE = 30 * 24 * HOUR;
 const STATIC_HOSTING = typeof __SKYLENS_STATIC__ !== "undefined" && __SKYLENS_STATIC__;
 const US_COVERAGE = new Set(["US", "PR", "GU", "VI", "AS", "MP", "UM"]);
 
 function readPreferences() {
   try {
     const saved = normalizePreferences(JSON.parse(localStorage.getItem(STORE_KEY)));
-    // "Recent" only describes a fix while its follow-up check runs; after a reload it would mislead.
-    if (saved.location.name === "Recent device location") saved.location = { ...saved.location, name: "Device location" };
+    // Older versions saved a device fix with only a display label to identify it.
+    if (saved.location.device || (!saved.location.countryCode && !saved.location.country &&
+        ["Recent device location", "Device location", "Current location"].includes(saved.location.name))) {
+      saved.location = { ...saved.location, device: true, name: "Device location" };
+    }
     return saved;
   } catch {
     return normalizePreferences();
@@ -38,10 +44,37 @@ function readPreferences() {
 }
 
 const preferences = readPreferences();
-const FORECASTS_KEY = "skylens.forecasts.v1";
+let devicePermission;
+async function watchDevicePermission() {
+  try {
+    const permission = await navigator.permissions?.query({ name: "geolocation" });
+    if (!permission) return;
+    if (permission !== devicePermission) {
+      devicePermission?.removeEventListener?.("change", permissionChanged);
+      devicePermission = permission;
+      permission.addEventListener?.("change", permissionChanged);
+    }
+    return permission.state;
+  } catch {
+    // Without a permission check, only a new, user-requested fix can be used.
+  }
+}
+
+// Check before reading saved forecasts or sending any coordinates to providers.
+const hasDeviceFix = Boolean(readDeviceFix());
+if (preferences.location.device || hasDeviceFix) {
+  if (await watchDevicePermission() !== "granted" || !hasDeviceFix) {
+    forgetDeviceFix();
+    if (preferences.location.device) {
+      preferences.location = DEFAULT_LOCATION;
+      forgetForecasts();
+      persist();
+    }
+  }
+}
 // time is the chosen hour; hover the one under the pointer, which shows instead while there is one.
 const state = {
-  day: null, metric: "temp", time: null, hover: null, pinned: null, pointed: null,
+  day: null, metric: "temp", time: null, automaticTime: true, hover: null, pinned: null, pointed: null,
   results: readForecasts(), pending: new Map(), retries: new Map(),
 };
 // Upper-bound delays before each automatic retry; each is jittered to 75–100% of its value so
@@ -172,6 +205,7 @@ function enable(ids) {
 }
 
 const updateSourcesPanel = createSourcesPanel({
+  onOpen: renderSourceCards,
   onToggle({ id }, on) {
     included.delete(id);
     beforeInclude = null;
@@ -213,16 +247,20 @@ const updateSourcesPanel = createSourcesPanel({
   },
 });
 
-function renderSources() {
+function renderSourceCards() {
   updateSourcesPanel(preferences, sourceStatus, (region) => regionCovers(region, preferences.location), placeName(),
     beforeInclude ? "undo" : !preferences.favoritesOnly && areaSources().every((id) => preferences.enabled.includes(id)) ? "none" : "add");
+}
+
+function renderSources() {
+  if ($("sources").open) renderSourceCards();
   const { length } = view.active;
-  $("sources-pill-count").textContent = length === 1 ? "1 source" : `${length} sources`;
-  $("sources-on").textContent = preferences.favoritesOnly
-    ? `${length} ${length === 1 ? "favorite" : "favorites"}` : `${length} of ${SOURCES.length} on`;
+  setText($("sources-pill-count"), length === 1 ? "1 source" : `${length} sources`);
+  setText($("sources-on"), preferences.favoritesOnly
+    ? `${length} ${length === 1 ? "favorite" : "favorites"}` : `${length} of ${SOURCES.length} on`);
   const busy = isPending(view.active);
-  $("refresh").setAttribute("aria-busy", String(busy));
-  $("refresh").setAttribute("aria-disabled", String(busy));
+  setAttribute($("refresh"), "aria-busy", String(busy));
+  setAttribute($("refresh"), "aria-disabled", String(busy));
   if (busy) $("refresh").classList.add("spinning");
 }
 
@@ -258,9 +296,9 @@ function setGeoStatus(text, { progress = false } = {}) {
 function renderPlace() {
   const { location } = preferences;
   const label = locationLabel(location);
-  $("place-name").textContent = location.name;
-  $("place-region").textContent = label.slice(location.name.length);
-  $("page-title").textContent = `Weather for ${label}`;
+  setText($("place-name"), location.name);
+  setText($("place-region"), label.slice(location.name.length));
+  setText($("page-title"), `Weather for ${label}`);
 }
 
 // The header always describes the present, whatever hour is chosen below.
@@ -272,16 +310,16 @@ function renderNow(waiting, current) {
   const rows = results.map(({ byTime }) => byTime.get(time));
   const summary = currentSummary(rows);
   $("now").classList.toggle("blank", !summary);
-  $("now-temperature").textContent = summary ? formatValue(averageReading(rows, "temp", unit), "temp", unit) : "";
+  setText($("now-temperature"), summary ? formatValue(averageReading(rows, "temp", unit), "temp", unit) : "");
   setIcon($("now-icon"), summary?.condition?.icon ?? "cloud");
-  $("now-condition").textContent = summary ? summary.condition?.label ?? (summary.isTied ? "Mixed conditions" : "Forecast") :
-    waiting ? "Loading forecast" : active.length ? "Forecast unavailable" : "No sources on";
-  $("now-note").textContent = !summary
+  setText($("now-condition"), summary ? summary.condition?.label ?? (summary.isTied ? "Mixed conditions" : "Forecast") :
+    waiting ? "Loading forecast" : active.length ? "Forecast unavailable" : "No sources on");
+  setText($("now-note"), !summary
     ? waiting ? "Sources appear as they answer" : active.length ? sharedLimit(active) ?? "Your sources aren’t answering" : "Choose a source to begin"
     : savedNote(results, isPending(active), Date.now()) ??
-      `${time === current ? "This hour" : `At ${hourLabel(time, timezone)}`}, ${results.length > 1 ? "across your sources" : `from ${reportingSources[0].name}`}`;
+      `${time === current ? "This hour" : `At ${hourLabel(time, timezone)}`}, ${results.length > 1 ? "across your sources" : `from ${reportingSources[0].name}`}`);
   for (const metric of ["rain", "wind", "humidity"]) {
-    $(`now-${metric}`).textContent = formatValue(displayNumber(summary?.[metric], metric, unit), metric, unit);
+    setText($(`now-${metric}`), formatValue(displayNumber(summary?.[metric], metric, unit), metric, unit));
   }
 }
 
@@ -294,25 +332,38 @@ const updateDays = createDayStrip((day) => {
   if (isNew) drawIn();
 });
 
-let overviews = { key: "", byDay: new Map() };
-function renderDays(choices, available, current) {
-  const { reportingSources, timezone, unit } = view;
-  // Most renders (another hour or metric) leave every day as it was.
-  const key = [current, unit, timezone, ...reportingSources.map(({ id }) => `${id}:${state.results.get(id).version ?? 0}`)].join("|");
-  if (key !== overviews.key) {
-    const sources = reportingSources.map(({ id }) => state.results.get(id).byTime);
-    overviews = { key, byDay: new Map([...available].map((day) => [day, dayOverview(timesForDay(day, timezone), sources, unit, timezone, current)])) };
+// A different metric or selected day doesn't change coverage or daily summaries.
+let calendar;
+function forecastDays(reportingSources, now, current, today, timezone, unit) {
+  const key = [today, current, unit, timezone, ...reportingSources.map(({ id }) => `${id}:${state.results.get(id).version ?? 0}`)].join("|");
+  if (calendar?.key === key) return calendar;
+  const available = new Set();
+  // Until something answers, hold room for the longest forecasts so the strip doesn't shift later.
+  let end = reportingSources.length ? current : current + 15 * 24 * HOUR;
+  for (const { id } of reportingSources) {
+    for (const { t } of state.results.get(id).rows) {
+      if (t < current) continue;
+      const day = dateKey(t, timezone);
+      if (day < today) continue;
+      available.add(day);
+      end = Math.max(end, t);
+    }
   }
-  const days = available.size ? choices.filter((choice) => available.has(choice.key)) : choices;
-  updateDays(days.map((choice) => ({ ...choice, overview: overviews.byDay.get(choice.key) })), state.day, timezone);
+  const choices = dateChoices(now, timezone, end);
+  const sources = reportingSources.map(({ id }) => state.results.get(id).byTime);
+  const days = available.size ? choices.filter((choice) => available.has(choice.key)).map((choice) => ({
+    ...choice, overview: dayOverview(timesForDay(choice.key, timezone), sources, unit, timezone, current),
+  })) : choices;
+  calendar = { key, choices, available, days };
+  return calendar;
 }
 
 function renderOptions() {
   for (const button of document.querySelectorAll("[data-metric]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.metric === state.metric));
+    setAttribute(button, "aria-pressed", String(button.dataset.metric === state.metric));
   }
   for (const button of document.querySelectorAll("[data-unit]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.unit === preferences.unit));
+    setAttribute(button, "aria-pressed", String(button.dataset.unit === preferences.unit));
   }
 }
 
@@ -341,29 +392,29 @@ function renderComparison(waiting) {
   const isPrecip = metric === "precip";
   const hasData = availableSources.size > 0;
   $("comparison").classList.toggle("shows-strips", hasData && isPrecip);
-  $("chart-loading").hidden = !waiting;
-  $("empty").hidden = hasData || waiting;
-  $("plot").hidden = !hasData || isPrecip;
-  $("strips").hidden = !(hasData && isPrecip);
-  $("legend").hidden = !(hasData || waiting) || isPrecip;
+  $("chart-loading").toggleAttribute("hidden", !waiting);
+  $("empty").toggleAttribute("hidden", hasData || waiting);
+  $("plot").toggleAttribute("hidden", !hasData || isPrecip);
+  $("strips").toggleAttribute("hidden", !(hasData && isPrecip));
+  $("legend").toggleAttribute("hidden", !(hasData || waiting) || isPrecip);
   if (!hasData && !waiting) {
     const { title, note, action } = emptyMessage();
     emptyAction = action;
-    $("empty-title").textContent = title;
-    $("empty-note").textContent = note;
+    setText($("empty-title"), title);
+    setText($("empty-note"), note);
     const busy = String(action === "retry" && isPending(active));
     $("empty-action").setAttribute("aria-busy", busy);
     $("empty-action").setAttribute("aria-disabled", busy);
-    $("empty-action").textContent = action === "sources" ? "Choose sources" : isPending(active) ? "Trying again…" : "Try again";
+    setText($("empty-action"), action === "sources" ? "Choose sources" : isPending(active) ? "Trying again…" : "Try again");
   }
   if (hasData && isPrecip) strips.update(view);
 
-  $("widest").hidden = !widest;
-  if (widest) $("widest-label").textContent = `Furthest apart at ${hourLabel(widest.time, view.timezone)}`;
+  $("widest").toggleAttribute("hidden", !widest);
+  if (widest) setText($("widest-label"), `Furthest apart at ${hourLabel(widest.time, view.timezone)}`);
   const note = widest || isPrecip || !hasData || reportingSources.length < 2 ? "" :
     availableSources.size < 2 ? `Only one source has ${METRICS[metric].label}` : compared ? "No difference this day" : "No hours in common this day";
-  $("comparison-note").hidden = !note;
-  $("comparison-note").textContent = note;
+  $("comparison-note").toggleAttribute("hidden", !note);
+  setText($("comparison-note"), note);
 
   // Names every source from the start, so the readings below stay put as forecasts arrive, and is
   // kept in place while the same sources are compared, so a tapped name keeps focus.
@@ -383,10 +434,10 @@ function renderComparison(waiting) {
   for (const button of legend.children) {
     const missing = !availableSources.has(button.dataset.source);
     // The readings say which sources are out until their limit ends.
-    button.hidden = limited.has(button.dataset.source);
-    button.setAttribute("aria-pressed", String(!missing && button.dataset.source === state.pinned));
+    button.toggleAttribute("hidden", limited.has(button.dataset.source));
+    setAttribute(button, "aria-pressed", String(!missing && button.dataset.source === state.pinned));
     button.classList.toggle("missing", missing);
-    button.disabled = missing;
+    button.toggleAttribute("disabled", missing);
   }
 }
 
@@ -430,8 +481,8 @@ function showHour() {
     chart.update(view, index, state.hover !== null && stacked.matches ? `${hourLabel(time, timezone)}${apart}` : "");
   }
   const chosen = times.indexOf(state.time);
-  $("hour-back").setAttribute("aria-disabled", String(chosen <= 0));
-  $("hour-on").setAttribute("aria-disabled", String(chosen < 0 || chosen === times.length - 1));
+  setAttribute($("hour-back"), "aria-disabled", String(chosen <= 0));
+  setAttribute($("hour-on"), "aria-disabled", String(chosen < 0 || chosen === times.length - 1));
 }
 
 // Another day or reading, once shown, draws in from the left.
@@ -441,6 +492,7 @@ function drawIn() {
 
 function selectTime(time, spoken = false) {
   if (typeof time !== "number" || !view.times.includes(time)) return;
+  state.automaticTime = false;
   state.time = time;
   state.hover = null;
   showHour();
@@ -488,6 +540,17 @@ function render() {
   renderFrame = 0;
   const now = Date.now();
   const { timezone } = preferences.location;
+  for (const [id, result] of state.results) {
+    if (result.status === "ok" && !usable(result.retrievedAt, now)) {
+      // On wake, the old reading can expire before its replacement has answered.
+      if (!result.failed && state.pending.has(id)) {
+        state.results.delete(id);
+        continue;
+      }
+      const { failed, retryAt, daily } = result;
+      state.results.set(id, { status: "unavailable", failed, retryAt, daily, checkedAt: 0 });
+    }
+  }
   const { unit } = preferences;
   const active = inComparison().map((source) => ({ ...source, slot: preferences.slots[source.id] }));
   const reportingSources = active.filter(({ id }) => reporting(id));
@@ -496,19 +559,7 @@ function render() {
   const current = atHour(now);
   // In :30/:45 offset zones the UTC-aligned current hour can still fall on yesterday's local date.
   const today = dateKey(now, timezone);
-  const available = new Set();
-  // Until something answers, hold room for the longest forecasts so the strip doesn't shift later.
-  let end = reportingSources.length ? current : current + 15 * 24 * HOUR;
-  for (const { id } of reportingSources) {
-    for (const { t } of state.results.get(id).rows) {
-      if (t < current) continue;
-      const day = dateKey(t, timezone);
-      if (day < today) continue;
-      available.add(day);
-      end = Math.max(end, t);
-    }
-  }
-  const choices = dateChoices(now, timezone, end);
+  const { choices, available, days } = forecastDays(reportingSources, now, current, today, timezone, unit);
   if (!available.has(state.day)) state.day = choices.find(({ key }) => available.has(key))?.key ?? choices[0].key;
   const choice = choices.find(({ key }) => key === state.day);
   choiceLabel = choice.name === "Today" ? "Today" : `${choice.name} ${choice.date}`;
@@ -530,7 +581,7 @@ function render() {
   const series = lines(isPrecip ? "temp" : metric);
   const widest = widestGap(times, series, isToday ? current : -Infinity);
   const availableSources = new Set(isPrecip
-    ? reportingSources.filter(({ id }) => times.some((time) => precipitation(state.results.get(id).byTime.get(time), unit))).map(({ id }) => id)
+    ? reportingSources.filter(({ id }) => times.some((time) => stripReading(state.results.get(id).byTime, time, unit))).map(({ id }) => id)
     : series.filter(({ values }) => values.some((value) => value !== null)).map(({ id }) => id));
   view = {
     active, reportingSources, times, series, availableSources, metric, unit, timezone, isToday, waiting,
@@ -545,8 +596,11 @@ function render() {
     const { status, short: note, message } = sourceStatus(source.id);
     return { ...source, status, note, message, byTime: reporting(source.id) ? state.results.get(source.id).byTime : null };
   });
+  if (!times.includes(state.time)) state.automaticTime = true;
   if (!reportingSources.length) state.time = null;
-  else if (!times.includes(state.time)) state.time = openingHour({ times, widest, reportingSources, isToday }, current);
+  else if (state.automaticTime && (isToday || !times.includes(state.time))) {
+    state.time = openingHour({ times, widest, reportingSources, isToday }, current);
+  }
   if (!times.includes(state.hover)) state.hover = null;
 
   if (!waiting) delete document.documentElement.dataset.slow;
@@ -558,7 +612,7 @@ function render() {
   renderPlace();
   renderSources();
   renderNow(waiting, current);
-  renderDays(choices, available, current);
+  updateDays(days, state.day, timezone);
   renderOptions();
   renderComparison(waiting);
   showHour();
@@ -569,6 +623,7 @@ function render() {
     announce(`${availableSources.size} of ${active.length} sources reporting for the selected forecast in ${preferences.location.name}.`);
   }
   if (unsavedForecasts && !isPending(active)) saveForecasts();
+  scheduleClock(now, timezone);
 }
 
 function withTimeout(signal, ms) {
@@ -611,6 +666,15 @@ async function requestForecast(source, location, signal, fresh = false) {
   }
 }
 
+// Providers often return the same hourly readings with a newer retrieval time.
+// Keep the index and its version stable, while still updating freshness and status.
+function sameRows(previous, rows) {
+  return previous === rows || previous?.length === rows.length && rows.every((row, index) => {
+    const old = previous[index];
+    return Object.keys(row).length === Object.keys(old).length && Object.keys(row).every((key) => row[key] === old[key]);
+  });
+}
+
 async function fetchForecast(source, location, controller, fresh = false) {
   const previous = state.results.get(source);
   let result;
@@ -621,10 +685,12 @@ async function fetchForecast(source, location, controller, fresh = false) {
     if (payload.source !== source || !["ok", "unsupported"].includes(payload.status) || !Array.isArray(payload.rows)) {
       throw new Error("Unexpected forecast response");
     }
-    result = { ...payload, byTime: new Map(payload.rows.map((row) => [row.t, row])) };
+    result = sameRows(previous?.rows, payload.rows)
+      ? { ...payload, rows: previous.rows, byTime: previous.byTime }
+      : { ...payload, byTime: new Map(payload.rows.map((row) => [row.t, row])) };
   } catch (error) {
     failed = true;
-    limit = { retryAt: error?.retryAt, daily: error?.daily };
+    limit = { retryAt: error?.retryAt, daily: error?.daily, rateLimited: error?.rateLimited };
     result = previous?.status === "ok" && usable(previous.retrievedAt, Date.now())
       ? { ...previous, stale: true }
       : { status: "unavailable" };
@@ -637,9 +703,10 @@ async function fetchForecast(source, location, controller, fresh = false) {
     // Nothing was added after all, so there is nothing to undo.
     if (!included.size && !beforeInclude?.favoritesOnly) beforeInclude = null;
   }
-  state.results.set(source, { ...result, ...limit, failed, checkedAt: Date.now(), version: ++resultVersion });
+  const version = result.byTime === previous?.byTime ? previous?.version : ++resultVersion;
+  state.results.set(source, { ...result, ...limit, failed, checkedAt: Date.now(), version });
   if (failed) {
-    scheduleRetry(source, location, limit.retryAt);
+    scheduleRetry(source, location, limit);
   } else {
     clearRetry(source);
     unsavedForecasts = true;
@@ -651,19 +718,24 @@ async function fetchForecast(source, location, controller, fresh = false) {
 function startForecast(source, fresh = false) {
   const controller = new AbortController();
   state.pending.set(source, controller);
-  void fetchForecast(source, preferences.location, controller, fresh);
+  // A failed explicit refresh can leave the pre-refresh response in the browser cache.
+  void fetchForecast(source, preferences.location, controller, fresh || state.results.get(source)?.failed);
 }
 
 // Retries a source that failed (an earlier forecast may still be showing), up to RETRY_DELAYS.length times,
 // or once its provider's limit ends.
-function scheduleRetry(source, location, retryAt) {
+function scheduleRetry(source, location, { retryAt, rateLimited }) {
   const attempt = state.retries.get(source)?.attempt ?? 0;
   // Give up for now, but let a later failure (after the next normal reload) start over.
   if (!retryAt && attempt >= RETRY_DELAYS.length) {
     clearRetry(source);
     return;
   }
-  const timer = setTimeout(() => {
+  const retry = () => {
+    if (document.hidden) {
+      state.retries.set(source, { attempt, resume: retry });
+      return;
+    }
     state.retries.set(source, { attempt: retryAt ? 0 : attempt + 1 });
     if (!samePlace(preferences.location, location) || state.pending.has(source) ||
         !state.results.get(source)?.failed) return;
@@ -671,16 +743,17 @@ function scheduleRetry(source, location, retryAt) {
       // Out of the comparison for now: forget the failure so bringing the source back loads it again
       // instead of showing "Temporarily unavailable" with no retry left to run.
       // A kept earlier forecast stays, and is loaded again too.
-      const result = state.results.get(source);
-      if (result.status === "ok") result.checkedAt = 0;
-      else state.results.delete(source);
-      clearRetry(source);
+      resetFailure(source);
       scheduleRender();
       return;
     }
     startForecast(source);
-    render();
-  }, retryAt ? retryAt - Date.now() + Math.random() * 5_000 : Math.round(RETRY_DELAYS[attempt] * (0.75 + Math.random() * 0.25)));
+    scheduleRender();
+  };
+  // Short quota waits share a probe. Keep each wave together and outside the cooldown.
+  const delay = retryAt ? retryAt - Date.now() + Math.random() * 5_000 :
+    RETRY_DELAYS[attempt] * (rateLimited ? 1 : 0.75 + Math.random() * 0.25);
+  const timer = setTimeout(retry, Math.round(delay));
   // A reload before this source's last wait was over leaves that wait running.
   clearTimeout(state.retries.get(source)?.timer);
   state.retries.set(source, { attempt, timer });
@@ -689,6 +762,13 @@ function scheduleRetry(source, location, retryAt) {
 function clearRetry(source) {
   clearTimeout(state.retries.get(source)?.timer);
   state.retries.delete(source);
+}
+
+function resetFailure(source) {
+  clearRetry(source);
+  const result = state.results.get(source);
+  if (result?.status === "ok") result.checkedAt = 0;
+  else state.results.delete(source);
 }
 
 function cancelRetries() {
@@ -702,6 +782,7 @@ function loadForecasts(force = false) {
     if (compared.has(id)) continue;
     controller.abort();
     state.pending.delete(id);
+    if (state.results.get(id)?.failed) resetFailure(id);
   }
   for (const { id } of inComparison()) {
     if (!canReport(id) || state.pending.has(id)) continue;
@@ -722,14 +803,17 @@ function distanceKm(a, b) {
 
 // The last device fix, rounded like the location it produced, so a later lookup can show
 // forecasts at once while the device finds a fresh position.
-const DEVICE_FIX_KEY = "skylens.device-fix.v1";
-const DEVICE_FIX_MAX_AGE = 30 * 24 * 60 * 60_000;
-
 function readDeviceFix() {
   try {
-    const { latitude, longitude, timestamp } = JSON.parse(localStorage.getItem(DEVICE_FIX_KEY)) ?? {};
+    const raw = localStorage.getItem(DEVICE_FIX_KEY);
+    if (!raw) return null;
+    const { latitude, longitude, timestamp } = JSON.parse(raw) ?? {};
     if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 || !Number.isFinite(longitude) ||
-        Math.abs(longitude) > 180 || !(Date.now() - timestamp < DEVICE_FIX_MAX_AGE)) return null;
+        Math.abs(longitude) > 180 || !Number.isFinite(timestamp) || timestamp > Date.now() ||
+        Date.now() - timestamp >= DEVICE_FIX_MAX_AGE) {
+      forgetDeviceFix();
+      return null;
+    }
     return { coords: { latitude, longitude }, timestamp };
   } catch {
     return null;
@@ -752,7 +836,21 @@ function forgetDeviceFix() {
   } catch {}
 }
 
+const LOCATION_DENIED = "Location access was denied. Search for a city instead.";
 let locationVersion = 0;
+function permissionChanged() {
+  if (devicePermission?.state === "granted") return;
+  forgetDeviceFix();
+  locationVersion++;
+  // The permission event and the geolocation error can arrive in either order.
+  const button = $("detect-location");
+  if (button.disabled) {
+    button.disabled = false;
+    setGeoStatus(devicePermission?.state === "denied" ? LOCATION_DENIED : "");
+  }
+  if (preferences.location.device) chooseLocation(DEFAULT_LOCATION);
+}
+
 function chooseLocation(location) {
   const previous = preferences.location;
   cancelRetries();
@@ -768,6 +866,7 @@ function chooseLocation(location) {
     beforeInclude = null;
   } else {
     // Load failed sources again now that their retries are cancelled.
+    allowOpenMeteoProbe();
     for (const [id, result] of state.results) {
       if (result.status === "unavailable") state.results.delete(id);
       else if (result.failed) result.checkedAt = result.retryAt = 0;
@@ -782,6 +881,7 @@ function refresh() {
   if (isPending(inComparison())) return;
   $("refresh").classList.add("spinning");
   cancelRetries();
+  allowOpenMeteoProbe();
   loadForecasts(true);
 }
 $("refresh").addEventListener("click", refresh);
@@ -791,16 +891,15 @@ $("empty-action").addEventListener("click", () => {
 });
 document.querySelector(".metrics").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-metric]");
-  if (!button) return;
-  const isNew = button.dataset.metric !== state.metric;
+  if (!button || button.dataset.metric === state.metric) return;
   state.metric = button.dataset.metric;
   state.hover = null;
   render();
-  if (isNew) drawIn();
+  drawIn();
 });
 document.querySelector(".units").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-unit]");
-  if (!button) return;
+  if (!button || button.dataset.unit === preferences.unit) return;
   preferences.unit = button.dataset.unit;
   persist();
   render();
@@ -878,7 +977,7 @@ function setupSearch() {
       shown = true;
       input.value = "";
       close();
-      chooseLocation({ name: recent ? "Recent device location" : "Current location", region: "", country: "", countryCode: "",
+      chooseLocation({ device: true, name: recent ? "Recent device location" : "Current location", region: "", country: "", countryCode: "",
         latitude: Number(coords.latitude.toFixed(3)), longitude: Number(coords.longitude.toFixed(3)),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
       announce(recent ? "Loading forecasts for your recent location." : "Loading forecasts for your current location.");
@@ -893,6 +992,9 @@ function setupSearch() {
     function apply(position) {
       const fresh = Date.now() - position.timestamp <= 5 * 60_000;
       rememberDeviceFix(position);
+      if (!devicePermission) void watchDevicePermission().then((status) => {
+        if (status === "denied" && version === locationVersion) permissionChanged();
+      });
       // Fixes rarely match exactly. Refetching every source for a move smaller than the
       // forecast grids would only make the user wait again.
       if (shown && distanceKm(preferences.location, position.coords) < 1) {
@@ -905,15 +1007,19 @@ function setupSearch() {
     function fail(error) {
       if (version !== locationVersion) return;
       finish(false);
+      if (error.code === 1) {
+        forgetDeviceFix();
+        if (preferences.location.device) chooseLocation(DEFAULT_LOCATION);
+        setGeoStatus(LOCATION_DENIED);
+        return;
+      }
       if (shown) {
         setGeoStatus("Current position unavailable. Showing your recent location.");
         // Keep the recent fix, but don't leave a "Recent" label that would persist across reloads.
         relabel("Device location");
         return;
       }
-      if (error.code === 1) forgetDeviceFix();
-      setGeoStatus(error.code === 1 ? "Location access was denied. Search for a city instead." :
-        "Could not find your location. Try again or search for a city.");
+      setGeoStatus("Could not find your location. Try again or search for a city.");
     }
     function checkCurrent() {
       setGeoStatus("Checking your current position…", { progress: true });
@@ -936,7 +1042,7 @@ function setupSearch() {
     // while the first one is found, if location access is still granted.
     const remembered = readDeviceFix();
     if (remembered) {
-      void navigator.permissions?.query({ name: "geolocation" }).then(({ state }) => {
+      void watchDevicePermission().then((state) => {
         // Skip it once the lookup has already succeeded or failed.
         if (version !== locationVersion || shown || lookup !== version) return;
         if (state !== "granted") {
@@ -995,6 +1101,17 @@ function setupSearch() {
   }
 
   input.addEventListener("input", () => {
+    if (locating()) {
+      locationVersion++;
+      lookup = null;
+      $("detect-location").disabled = false;
+      setGeoStatus("");
+      if (preferences.location.name === "Recent device location") {
+        preferences.location = { ...preferences.location, name: "Device location" };
+        persist();
+        renderPlace();
+      }
+    }
     close();
     const query = input.value.trim();
     if (query.length >= 2) timer = setTimeout(() => search(query), 250);
@@ -1028,15 +1145,43 @@ function setupSearch() {
   });
 }
 
-// Rolls "now" forward when the hour turns: the chart's past-hours shade advances, and a
-// selection still on the hour that just ended follows it to the new current hour.
-function scheduleHourTick() {
-  const ended = atHour(Date.now());
-  setTimeout(() => {
-    if (state.time === ended) state.time = atHour(Date.now());
-    if (view) render();
-    scheduleHourTick();
-  }, ended + HOUR - Date.now() + 50);
+// Wake for the next forecast hour, local midnight, or the oldest forecast's age limit.
+let clockTimer;
+let clockDue;
+let clockHour;
+function wakeClock() {
+  if (document.hidden) return;
+  if (Date.now() < clockDue) {
+    // The system clock was set back while waiting.
+    scheduleClock(Date.now(), preferences.location.timezone);
+    return;
+  }
+  const current = atHour(Date.now());
+  if (state.time === clockHour) state.time = current;
+  if (current !== clockHour) loadForecasts();
+  else render();
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  for (const { resume } of [...state.retries.values()]) resume?.();
+  wakeClock();
+});
+
+function scheduleClock(now, timezone) {
+  clearTimeout(clockTimer);
+  const hour = atHour(now);
+  let next = hour + HOUR;
+  if (dateKey(next - 1, timezone) !== dateKey(now, timezone)) {
+    // In fractional-offset zones the day rolls over between UTC forecast points.
+    while (dateKey(next - 60_000, timezone) !== dateKey(now, timezone)) next -= 60_000;
+  }
+  for (const { status, retrievedAt } of state.results.values()) {
+    if (status === "ok") next = Math.min(next, retrievedAt + MAX_FORECAST_AGE);
+  }
+  clockHour = hour;
+  clockDue = next;
+  clockTimer = setTimeout(wakeClock, Math.max(0, next - Date.now()) + 50);
 }
 
 // iOS Safari applies :active styles (the press feedback) only on pages that listen for touches.
@@ -1044,4 +1189,3 @@ document.addEventListener("touchstart", () => {}, { passive: true });
 
 setupSearch();
 loadForecasts();
-scheduleHourTick();

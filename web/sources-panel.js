@@ -5,7 +5,7 @@ import { REGIONS, lineStyle } from "./model.js";
 const plain = (value) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const coverage = (source) => source.coverage.replace(/ via (Open-Meteo|Bright Sky)$/, "").replace(/^Global · /, "");
 
-export function createSourcesPanel({ onToggle, onFavorite, onFavoritesOnly, onIncludeAll }) {
+export function createSourcesPanel({ onOpen, onToggle, onFavorite, onFavoritesOnly, onIncludeAll }) {
   const dialog = $("sources");
   const query = $("source-query");
   const cards = new Map();
@@ -76,6 +76,7 @@ export function createSourcesPanel({ onToggle, onFavorite, onFavoritesOnly, onIn
   });
   for (const button of document.querySelectorAll("[data-open-sources]")) {
     button.addEventListener("click", () => {
+      onOpen();
       query.value = "";
       filter();
       dialog.showModal();
