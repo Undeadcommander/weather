@@ -2,6 +2,7 @@ import { $, arrange, icon, setIcon, text } from "./dom.js";
 import { hourLabel, localHour } from "./model.js";
 
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+export const widescreen = matchMedia("(min-width: 1800px)");
 
 // A last day that stops before the evening has no high and low yet; say how far it goes instead.
 function partialDay({ high, last }, isLast, timezone) {
@@ -48,8 +49,11 @@ export function createDayStrip(onPick) {
   }
 
   function edges() {
-    const atStart = list.scrollLeft < 4;
-    const atEnd = list.scrollLeft + list.clientWidth > list.scrollWidth - 4;
+    const vertical = widescreen.matches;
+    const offset = vertical ? list.scrollTop : list.scrollLeft;
+    const remaining = vertical ? list.scrollHeight - list.clientHeight : list.scrollWidth - list.clientWidth;
+    const atStart = offset < 4;
+    const atEnd = offset > remaining - 4;
     strip.classList.toggle("fade-start", !atStart);
     strip.classList.toggle("fade-end", !atEnd);
     back.setAttribute("aria-disabled", String(atStart));
@@ -59,6 +63,13 @@ export function createDayStrip(onPick) {
   function center(smooth) {
     const card = list.querySelector('[aria-pressed="true"]');
     if (!card) return;
+    if (widescreen.matches) {
+      // Keep the list still when clicking a visible day.
+      if (card.offsetTop < list.scrollTop || card.offsetTop + card.offsetHeight > list.scrollTop + list.clientHeight) {
+        list.scrollTop = card.offsetTop - (list.clientHeight - card.offsetHeight) / 2;
+      }
+      return;
+    }
     const left = card.offsetLeft - (list.clientWidth - card.offsetWidth) / 2;
     list.scrollTo({ left, behavior: smooth && !reducedMotion.matches ? "smooth" : "instant" });
   }
@@ -70,6 +81,11 @@ export function createDayStrip(onPick) {
   on.addEventListener("click", () => slide(1));
   list.addEventListener("scroll", edges, { passive: true });
   function layout() {
+    if (widescreen.matches) {
+      strip.classList.remove("scrolls");
+      edges();
+      return;
+    }
     // Check the full width without the arrows. Measuring the narrower list alone
     // would leave arrows behind after the window grows.
     const left = list.scrollLeft;
@@ -78,7 +94,10 @@ export function createDayStrip(onPick) {
     if (left && list.scrollLeft !== left) list.scrollLeft = left;
     edges();
   }
-  new ResizeObserver(layout).observe(strip);
+  new ResizeObserver(() => {
+    layout();
+    center(false);
+  }).observe(strip);
   document.fonts?.addEventListener("loadingdone", layout);
   list.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-day]");

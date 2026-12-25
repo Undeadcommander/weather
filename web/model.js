@@ -118,6 +118,10 @@ export function detailLabel(time, timezone) {
   return `${format(time, timezone, "weekday", { weekday: "short", month: "short", day: "numeric" })}, ${hourLabel(time, timezone, true)}`;
 }
 
+export function fullDateLabel(time, timezone) {
+  return format(time, timezone, "full-date", { weekday: "long", month: "long", day: "numeric" });
+}
+
 export function locationLabel({ name, region, country }) {
   const context = [region, country].find((value) => value && value !== name);
   return context ? `${name}, ${context}` : name;

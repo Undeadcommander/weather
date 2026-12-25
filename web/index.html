@@ -113,6 +113,7 @@
 
   <main id="main" class="page main">
     <div id="day-strip" class="day-strip">
+      <div class="daily-head"><h2>Daily forecast</h2><span>High / Low</span></div>
       <button id="days-back" class="square day-arrow" type="button" aria-label="Earlier days"><svg class="icon" aria-hidden="true"><use href="#icon-left"/></svg></button>
       <div id="days" class="days" role="group" aria-label="Forecast day"></div>
       <button id="days-on" class="square day-arrow" type="button" aria-label="Later days"><svg class="icon" aria-hidden="true"><use href="#icon-right"/></svg></button>
@@ -173,6 +174,15 @@
         <button class="sources-button" type="button" data-open-sources aria-haspopup="dialog"><span>Choose sources</span><span id="sources-on" class="sources-on"></span></button>
       </section>
     </div>
+
+    <section id="hourly" class="card hourly" aria-labelledby="hourly-title" hidden>
+      <div class="hourly-head">
+        <h2 id="hourly-title">Hourly forecast</h2>
+        <span>Average temperature across sources</span>
+        <b id="hourly-date"></b>
+      </div>
+      <div id="hours" class="hours" role="group" aria-label="Choose an hour" aria-describedby="hour-help"></div>
+    </section>
 
     <footer class="footer">Forecasts from <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>, <a href="https://www.met.no/en" target="_blank" rel="noopener noreferrer">MET Norway</a>, the <a href="https://www.weather.gov/" target="_blank" rel="noopener noreferrer">National Weather Service</a> and <a href="https://brightsky.dev/" target="_blank" rel="noopener noreferrer">Bright Sky (DWD)</a></footer>
     <p id="announcement" class="sr-only" role="status"></p>

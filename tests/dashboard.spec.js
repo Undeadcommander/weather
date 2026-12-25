@@ -424,7 +424,7 @@ test("pointing at a source in the table fades the other lines", async ({ page })
   await expect.poll(pixels).toBe(before);
 });
 
-for (const width of [1440, 1100, 375]) {
+for (const width of [1920, 1440, 1100, 375]) {
   test(`nothing moves while hovering hours at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await mockDashboard(page);
@@ -450,7 +450,7 @@ for (const width of [1440, 1100, 375]) {
   });
 }
 
-for (const width of [1440, 375]) {
+for (const width of [1920, 1440, 375]) {
   test(`the page keeps its shape while forecasts arrive at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     let unblock;
@@ -736,6 +736,55 @@ test("sources out for the day share one row, and today starts where the others d
   await expect(page.locator(".run").first()).toHaveAttribute("title", /9 AM to/);
 });
 
+test("widescreen puts dates beside the chart and keeps the hourly forecast in sync", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await mockDashboard(page);
+  await initialForecast(page);
+  const [days, chart, readings, hourly] = await Promise.all(["#day-strip", "#comparison", "#readings", "#hourly"]
+    .map((id) => page.locator(id).boundingBox()));
+  expect(days.x + days.width).toBeLessThan(chart.x);
+  expect(days.y).toBe(chart.y);
+  expect(chart.width).toBeCloseTo(831, 0);
+  expect(hourly.x).toBe(chart.x);
+  expect(hourly.y).toBeGreaterThan(chart.y + chart.height);
+  expect(hourly.x + hourly.width).toBeCloseTo(readings.x + readings.width);
+  expect(hourly.y + hourly.height).toBeCloseTo(days.y + days.height);
+
+  const hours = page.locator("#hours button");
+  await expect(hours).toHaveCount(15);
+  await expect(hours.first()).toHaveAccessibleName(/9 AM PST, Cloudy, 54°/);
+  await hours.nth(5).click();
+  await expect(page.locator("#hour")).toHaveText(/2 PM PST/);
+  await expect(hours.nth(5)).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("ArrowRight");
+  await expect(hours.nth(6)).toBeFocused();
+  await expect(page.locator("#hour")).toHaveText(/3 PM PST/);
+  await page.locator("#plot").press("End");
+  await expect(hours.last()).toHaveAttribute("aria-pressed", "true");
+  await page.locator(".day").nth(1).click();
+  await expect(hours).toHaveCount(24);
+  await expect(page.locator("#hourly-date")).toHaveText("Monday, November 23");
+  const audit = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+  expect(audit.violations).toEqual([]);
+  await metric(page, "Precipitation").click();
+  await hours.first().click();
+  await expect(page.locator("#hour")).toHaveText(/12 AM PST/);
+  await openSettings(page);
+  await page.locator('[data-unit="C"]').click();
+  await expect(hours.first().locator("b")).toHaveText("12°");
+});
+
+test("a short ultrawide keeps the plot proportional and all hours visible", async ({ page }) => {
+  await page.setViewportSize({ width: 2560, height: 900 });
+  await mockDashboard(page);
+  await initialForecast(page);
+  await page.locator(".day").nth(1).click();
+  const plot = await page.locator("#plot").boundingBox();
+  expect(plot.width / plot.height).toBeLessThan(1.8);
+  await expect(page.locator("#hours button").last()).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(2560);
+});
+
 test("a tall screen keeps the chart wide, and precipitation fills the same card", async ({ page }) => {
   await page.setViewportSize({ width: 2133, height: 1200 });
   await mockDashboard(page);
@@ -802,7 +851,13 @@ test("a long day strip scrolls with its arrows and keeps the chosen day in view 
   await expect(later).toHaveAttribute("aria-disabled", "true");
   await expect(earlier).toHaveAttribute("aria-disabled", "false");
   await days.getByRole("button").last().click();
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await expect(page.locator("#hourly")).toBeVisible();
+  await expect(later).toBeHidden();
+  await expect(days.getByRole("button").last()).toBeInViewport({ ratio: .99 });
   await page.setViewportSize({ width: 360, height: 780 });
+  await expect(page.locator("#hourly")).toBeHidden();
+  await expect(days.getByRole("button").last()).toBeInViewport({ ratio: .99 });
   await expect(later).toBeHidden();
   await days.getByRole("button").nth(8).click();
   await expect(days.getByRole("button").nth(8)).toBeInViewport({ ratio: 1 });

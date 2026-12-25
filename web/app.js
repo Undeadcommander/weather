@@ -10,7 +10,8 @@ import {
 import { MAX_FORECAST_AGE, ageLabel, packForecasts, savedNote, unpackForecasts, usable } from "./saved-forecasts.js";
 import { $, lineKey, setAttribute, setIcon, setText, text } from "./dom.js";
 import { createChart } from "./chart.js";
-import { createDayStrip } from "./day-strip.js";
+import { createDayStrip, widescreen } from "./day-strip.js";
+import { createHourlyForecast } from "./hourly.js";
 import { createPopover } from "./popover.js";
 import { createReadings } from "./readings.js";
 import { createStrips } from "./strips.js";
@@ -510,6 +511,8 @@ const hoverHour = (index) => {
   showHour();
 };
 const chooseHour = (index) => selectTime(view.times[index]);
+const hourly = createHourlyForecast((time) => selectTime(time, true));
+widescreen.addEventListener("change", scheduleRender);
 const chart = createChart($("plot"), hoverHour, chooseHour);
 const strips = createStrips(hoverHour, chooseHour);
 // Below this width the readings sit under the chart, so the chart itself says which hour a finger is on.
@@ -532,6 +535,7 @@ function showHour() {
     chart.update(view, index, state.hover !== null && stacked.matches ? `${hourLabel(time, timezone)}${apart}` : "");
   }
   const chosen = times.indexOf(state.time);
+  if (widescreen.matches) hourly.show(index, chosen);
   setAttribute($("hour-back"), "aria-disabled", String(chosen <= 0));
   setAttribute($("hour-on"), "aria-disabled", String(chosen < 0 || chosen === times.length - 1));
 }
@@ -556,7 +560,7 @@ function stepHour(step) {
 }
 $("hour-back").addEventListener("click", () => stepHour(-1));
 $("hour-on").addEventListener("click", () => stepHour(1));
-for (const area of [$("plot"), $("strips")]) {
+for (const area of [$("plot"), $("strips"), $("hours")]) {
   area.addEventListener("keydown", (event) => {
     if (state.time === null) return;
     const last = view.times.length - 1;
@@ -567,6 +571,7 @@ for (const area of [$("plot"), $("strips")]) {
     if (next === undefined) return;
     event.preventDefault();
     selectTime(view.times[next], true);
+    if (area === $("hours")) area.children[next].focus();
   });
 }
 $("widest").addEventListener("click", () => { if (view.widest) selectTime(view.widest.time, true); });
@@ -666,6 +671,7 @@ function render() {
   updateDays(days, state.day, timezone);
   renderOptions();
   renderComparison(waiting);
+  if (widescreen.matches) hourly.update(view);
   showHour();
   readings.pick(state.pinned);
   highlight();
